@@ -47,69 +47,122 @@
       "관리자 (120150)"
     ];
 
-    const app = initializeApp(firebaseConfig);
-    const db = getFirestore(app);
-    const postsCol = collection(db, "posts");
-    const usersCol = collection(db, "users");
+    let db = null;
+    let postsCol = null;
+    let usersCol = null;
+    let dbReady = false;
 
-    // 기본 관리자 계정 DB 보장 및 관리자 이름 '관리자' 동기화
-    async function ensureDefaultAdmins() {
-      for (const adm of DEFAULT_ADMINS) {
-        const ref = doc(db, "users", adm.id);
-        const snap = await getDoc(ref);
-        if (!snap.exists()) {
-          await setDoc(ref, { ...adm, createdAt: Date.now() });
-        } else if (adm.id === "120150" && snap.data().name !== "관리자") {
-          await updateDoc(ref, { name: "관리자", title: "전체 관리자" });
+    const LOCAL_USERS_KEY = "team_app_local_users_v1";
+    const LOCAL_POSTS_KEY = "team_app_local_posts_v1";
+
+    function loadLocalUsers() {
+      try {
+        const raw = JSON.parse(localStorage.getItem(LOCAL_USERS_KEY) || "[]");
+        const map = new Map();
+        for (const adm of DEFAULT_ADMINS) map.set(adm.id, { ...adm });
+        for (const u of raw) {
+          if (u.id === "120150") {
+            map.set(u.id, { ...u, name: "관리자", title: "전체 관리자" });
+          } else {
+            map.set(u.id, u);
+          }
         }
+        return Array.from(map.values());
+      } catch {
+        return DEFAULT_ADMINS.map(a => ({ ...a }));
       }
     }
-    ensureDefaultAdmins().catch(console.error);
+
+    function saveLocalUsers(list) {
+      localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(list));
+    }
+
+    function loadLocalPosts() {
+      try {
+        return JSON.parse(localStorage.getItem(LOCAL_POSTS_KEY) || "[]");
+      } catch {
+        return [];
+      }
+    }
+
+    function saveLocalPosts(list) {
+      localStorage.setItem(LOCAL_POSTS_KEY, JSON.stringify(list));
+    }
 
     window.appState = {
       currentUser: JSON.parse(localStorage.getItem("team_app_user") || "null"),
       authMode: "login", // 'login' | 'signup'
-      users: [],
-      posts: [],
+      users: loadLocalUsers(),
+      posts: loadLocalPosts(),
       tab: "list",
       filterCat: "전체",
       selectedPostId: null
     };
 
-    // 사용자 목록 실시간 구독
-    onSnapshot(usersCol, (snapshot) => {
-      const list = snapshot.docs.map(d => {
-        const data = d.data();
-        if (d.id === "120150") {
-          return { id: d.id, ...data, name: "관리자", title: "전체 관리자" };
-        }
-        return { id: d.id, ...data };
-      });
-      window.appState.users = list;
+    const hasValidConfig =
+      firebaseConfig.apiKey &&
+      !firebaseConfig.apiKey.includes("여기에_") &&
+      firebaseConfig.projectId &&
+      !firebaseConfig.projectId.includes("프로젝트ID");
 
-      if (window.appState.currentUser) {
-        const updatedMe = list.find(u => u.id === window.appState.currentUser.id);
-        if (updatedMe) {
-          window.appState.currentUser = updatedMe;
-          localStorage.setItem("team_app_user", JSON.stringify(updatedMe));
-        }
+    if (hasValidConfig) {
+      try {
+        const app = initializeApp(firebaseConfig);
+        db = getFirestore(app);
+        postsCol = collection(db, "posts");
+        usersCol = collection(db, "users");
+        dbReady = true;
+
+        (async () => {
+          for (const adm of DEFAULT_ADMINS) {
+            try {
+              const ref = doc(db, "users", adm.id);
+              const snap = await getDoc(ref);
+              if (!snap.exists()) {
+                await setDoc(ref, { ...adm, createdAt: Date.now() });
+              } else if (adm.id === "120150" && snap.data().name !== "관리자") {
+                await updateDoc(ref, { name: "관리자", title: "전체 관리자" });
+              }
+            } catch (_) {}
+          }
+        })();
+
+        onSnapshot(usersCol, (snapshot) => {
+          const cloudList = snapshot.docs.map(d => {
+            const data = d.data();
+            if (d.id === "120150") {
+              return { id: d.id, ...data, name: "관리자", title: "전체 관리자" };
+            }
+            return { id: d.id, ...data };
+          });
+          const mergedMap = new Map();
+          for (const u of loadLocalUsers()) mergedMap.set(u.id, u);
+          for (const u of cloudList) mergedMap.set(u.id, u);
+          const merged = Array.from(mergedMap.values());
+          window.appState.users = merged;
+          saveLocalUsers(merged);
+
+          if (window.appState.currentUser) {
+            const updatedMe = merged.find(u => u.id === window.appState.currentUser.id);
+            if (updatedMe) {
+              window.appState.currentUser = updatedMe;
+              localStorage.setItem("team_app_user", JSON.stringify(updatedMe));
+            }
+          }
+          renderApp();
+        }, () => {});
+
+        const q = query(postsCol, orderBy("createdAt", "desc"));
+        onSnapshot(q, (snapshot) => {
+          const list = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+          window.appState.posts = list;
+          saveLocalPosts(list);
+          renderApp();
+        }, () => {});
+      } catch (_) {
+        dbReady = false;
       }
-      renderApp();
-    });
-
-    // 게시글 실시간 구독
-    const q = query(postsCol, orderBy("createdAt", "desc"));
-    onSnapshot(q, (snapshot) => {
-      window.appState.posts = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-      renderApp();
-    }, (error) => {
-      console.error("DB 연결 오류:", error);
-      document.getElementById("app").innerHTML = `
-        <div class="p-6 max-w-md mx-auto mt-10 bg-red-50 border border-red-200 rounded-2xl text-center">
-          <h2 class="font-bold text-red-700 text-lg mb-2">Firebase 설정 연결 필요</h2>
-          <p class="text-xs text-red-600 leading-relaxed">index.html 상단의 firebaseConfig 값을 본인의 Firebase 프로젝트 설정값으로 교체해 주세요.</p>
-        </div>`;
-    });
+    }
 
     // 간편 가입 처리 (이름, 사번, 비밀번호)
     window.handleSignup = async (e) => {
@@ -124,9 +177,8 @@
         return;
       }
 
-      const userRef = doc(db, "users", id);
-      const existsSnap = await getDoc(userRef);
-      if (existsSnap.exists()) {
+      const existing = window.appState.users.find(u => String(u.id) === id);
+      if (existing) {
         alert("이미 등록된 사번입니다. 로그인해 주세요.");
         return;
       }
@@ -134,14 +186,23 @@
       const newUser = {
         id,
         pw,
-        name,
+        name: id === "120150" ? "관리자" : name,
         part,
         role: "user",
         title: "일반 직원",
         createdAt: Date.now()
       };
 
-      await setDoc(userRef, newUser);
+      const nextUsers = [...window.appState.users, newUser];
+      window.appState.users = nextUsers;
+      saveLocalUsers(nextUsers);
+
+      if (dbReady && db) {
+        try {
+          await setDoc(doc(db, "users", id), newUser);
+        } catch (_) {}
+      }
+
       alert("가입이 완료되었습니다! 가입한 사번과 비밀번호로 로그인해 주세요.");
       window.appState.authMode = "login";
       renderApp();
@@ -157,24 +218,28 @@
       const empId = document.getElementById("loginId").value.trim();
       const empPw = document.getElementById("loginPw").value.trim();
 
-      const defaultAdm = DEFAULT_ADMINS.find(u => u.id === empId && u.pw === empPw);
-      if (defaultAdm) {
-        const ref = doc(db, "users", defaultAdm.id);
-        const snap = await getDoc(ref);
-        let userObj = snap.exists() ? { id: snap.id, ...snap.data() } : defaultAdm;
-        if (userObj.id === "120150") {
-          userObj = { ...userObj, name: "관리자", title: "전체 관리자" };
-        }
-        window.appState.currentUser = userObj;
-        localStorage.setItem("team_app_user", JSON.stringify(userObj));
-        renderApp();
-        return;
+      const allUsers = [...loadLocalUsers(), ...window.appState.users];
+      let found = allUsers.find(u => String(u.id) === empId && String(u.pw) === empPw);
+
+      if (!found && dbReady && db) {
+        try {
+          const snap = await getDoc(doc(db, "users", empId));
+          if (snap.exists()) {
+            const data = snap.data();
+            if (String(data.id || snap.id) === empId && String(data.pw) === empPw) {
+              found = { id: snap.id, ...data };
+            }
+          }
+        } catch (_) {}
       }
 
-      const found = window.appState.users.find(u => String(u.id) === empId && String(u.pw) === empPw);
       if (!found) {
         alert("사번 또는 비밀번호가 일치하지 않습니다.");
         return;
+      }
+
+      if (found.id === "120150") {
+        found = { ...found, name: "관리자", title: "전체 관리자" };
       }
 
       window.appState.currentUser = found;
@@ -199,11 +264,30 @@
       if (targetId === "120150") {
         updates.name = "관리자";
       }
-      await updateDoc(doc(db, "users", targetId), updates);
+      const nextUsers = window.appState.users.map(u => u.id === targetId ? { ...u, ...updates } : u);
+      window.appState.users = nextUsers;
+      saveLocalUsers(nextUsers);
+      renderApp();
+
+      if (dbReady && db) {
+        try {
+          await updateDoc(doc(db, "users", targetId), updates);
+        } catch (_) {}
+      }
     };
 
     window.changeUserPart = async (targetId, newPart) => {
-      await updateDoc(doc(db, "users", targetId), { part: newPart.trim() || "현장" });
+      const val = newPart.trim() || "현장";
+      const nextUsers = window.appState.users.map(u => u.id === targetId ? { ...u, part: val } : u);
+      window.appState.users = nextUsers;
+      saveLocalUsers(nextUsers);
+      renderApp();
+
+      if (dbReady && db) {
+        try {
+          await updateDoc(doc(db, "users", targetId), { part: val });
+        } catch (_) {}
+      }
     };
 
     // 새 글 / 연차 신청 등록
@@ -227,7 +311,8 @@
       const now = new Date();
       const dateStr = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')} ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
 
-      await addDoc(postsCol, {
+      const newPost = {
+        id: "local_" + Date.now(),
         category,
         title,
         content,
@@ -241,27 +326,50 @@
         comments: [],
         createdAt: Date.now(),
         dateStr
-      });
+      };
 
+      const nextPosts = [newPost, ...window.appState.posts];
+      window.appState.posts = nextPosts;
+      saveLocalPosts(nextPosts);
       window.appState.tab = "list";
       renderApp();
+
+      if (dbReady && postsCol) {
+        try {
+          await addDoc(postsCol, newPost);
+        } catch (_) {}
+      }
     };
 
-    // 상태/담당자/공식답변 업데이트
     window.updatePostField = async (postId, field, value) => {
-      await updateDoc(doc(db, "posts", postId), { [field]: value });
+      const nextPosts = window.appState.posts.map(p => p.id === postId ? { ...p, [field]: value } : p);
+      window.appState.posts = nextPosts;
+      saveLocalPosts(nextPosts);
+      renderApp();
+
+      if (dbReady && db && !postId.startsWith("local_")) {
+        try {
+          await updateDoc(doc(db, "posts", postId), { [field]: value });
+        } catch (_) {}
+      }
     };
 
     window.saveOfficialReply = async (postId) => {
       const val = document.getElementById("officialReplyInput").value.trim();
-      await updateDoc(doc(db, "posts", postId), {
-        officialReply: val,
-        status: val ? "처리완료" : "검토중"
-      });
+      const nextStatus = val ? "처리완료" : "검토중";
+      const nextPosts = window.appState.posts.map(p => p.id === postId ? { ...p, officialReply: val, status: nextStatus } : p);
+      window.appState.posts = nextPosts;
+      saveLocalPosts(nextPosts);
+      renderApp();
+
+      if (dbReady && db && !postId.startsWith("local_")) {
+        try {
+          await updateDoc(doc(db, "posts", postId), { officialReply: val, status: nextStatus });
+        } catch (_) {}
+      }
       alert("공식 답변이 저장되었습니다.");
     };
 
-    // 댓글 등록
     window.addComment = async (e, postId) => {
       e.preventDefault();
       const input = document.getElementById("commentInput");
@@ -272,17 +380,24 @@
       const now = new Date();
       const time = `${now.getMonth()+1}/${now.getDate()} ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
 
-      await updateDoc(doc(db, "posts", postId), {
-        comments: arrayUnion({
-          author: `${displayName} (${u.title || ROLE_LABELS[u.role] || '직원'})`,
-          text,
-          time
-        })
-      });
-      input.value = "";
+      const commentObj = {
+        author: `${displayName} (${u.title || ROLE_LABELS[u.role] || '직원'})`,
+        text,
+        time
+      };
+
+      const nextPosts = window.appState.posts.map(p => p.id === postId ? { ...p, comments: [...(p.comments || []), commentObj] } : p);
+      window.appState.posts = nextPosts;
+      saveLocalPosts(nextPosts);
+      renderApp();
+
+      if (dbReady && db && !postId.startsWith("local_")) {
+        try {
+          await updateDoc(doc(db, "posts", postId), { comments: arrayUnion(commentObj) });
+        } catch (_) {}
+      }
     };
 
-    // 열람 권한: 파트장 + 전체 관리자 + 지정 관리자 + 본인 작성글
     function getVisiblePosts() {
       const u = window.appState.currentUser;
       if (!u) return [];
@@ -298,7 +413,6 @@
       const root = document.getElementById("app");
       const { currentUser: u, authMode, tab, filterCat, selectedPostId, users } = window.appState;
 
-      // 1. 로그인 / 간편 가입 화면
       if (!u) {
         if (authMode === "signup") {
           root.innerHTML = `
@@ -311,7 +425,7 @@
                 <form onsubmit="handleSignup(event)" class="space-y-3.5">
                   <div>
                     <label class="block text-xs font-bold text-slate-700 mb-1">이름</label>
-                    <input id="signupName" type="text" required placeholder="예: 홍길동" class="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-blue-800" />
+                    <input id="signupName" type="text" required placeholder="이름 입력" class="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-blue-800" />
                   </div>
                   <div>
                     <label class="block text-xs font-bold text-slate-700 mb-1">사번</label>
@@ -378,14 +492,13 @@
           <header class="bg-blue-900 text-white px-5 pt-5 pb-4 sticky top-0 z-20 shadow-sm">
             <div class="flex justify-between items-center">
               <div>
-                <span class="text-[11px] bg-blue-800 px-2 py-0.5 rounded-full text-blue-100">${u.part || '소속'} · ${roleLabel}</span>
-                <h1 class="text-lg font-bold mt-1">${displayName}님 (${u.id})</h1>
+                <span class="text-[11px] bg-blue-800 px-2 py-0.5 rounded-full text-blue-100">${u.part \vert{}\vert{} '소속'} · ${roleLabel}</span>
+                <h1 class="text-lg font-bold mt-1">${displayName} (${u.id})</h1>
               </div>
               <button onclick="handleLogout()" class="text-xs bg-blue-800/80 hover:bg-blue-700 px-3 py-1.5 rounded-lg">로그아웃</button>
             </div>
           </header>`;
 
-      // 2. 상세 보기
       if (selectedPost) {
         const postAuthorName = selectedPost.authorId === "120150" ? "관리자" : selectedPost.authorName;
         const statusColor = selectedPost.status === "처리완료" ? "bg-emerald-100 text-emerald-700" : selectedPost.status === "검토중" ? "bg-amber-100 text-amber-700" : "bg-slate-200 text-slate-700";
@@ -468,14 +581,12 @@
               </form>
             </div>
           </main>`;
-      }
-      // 3. 글쓰기 / 연차 신청
-      else if (tab === "write") {
+      } else if (tab === "write") {
         html += `
           <main class="p-4 flex-1">
             <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
               <h2 class="text-base font-bold text-slate-900 mb-1">새 글 및 연차 신청</h2>
-              <p class="text-xs text-slate-500 mb-4">작성자 정보(${displayName} · ${u.id})는 파트장 및 관리자에게 확인됩니다.</p>
+              <p class="text-xs text-slate-500 mb-4">작성자 정보(${displayName} ·${u.id})는 파트장 및 관리자에게 확인됩니다.</p>
 
               <form onsubmit="handleCreatePost(event)" class="space-y-4">
                 <div>
@@ -525,9 +636,7 @@
               </form>
             </div>
           </main>`;
-      }
-      // 4. 가입 인원 및 권한 관리 (전체 관리자 전용)
-      else if (tab === "users" && isSuperAdmin) {
+      } else if (tab === "users" && isSuperAdmin) {
         html += `
           <main class="p-4 space-y-3 flex-1">
             <div class="bg-white p-4 rounded-2xl border border-slate-200">
@@ -567,9 +676,7 @@
               }).join('')}
             </div>
           </main>`;
-      }
-      // 5. 목록 화면
-      else {
+      } else {
         const cats = ["전체", "애로사항", "업무 개선 건의", "연차 신청", "고충 및 불편사항"];
         html += `
           <main class="p-4 space-y-3 flex-1">
@@ -613,33 +720,6 @@
           </main>`;
       }
 
-      // 하단 내비게이션
       html += `
         <nav class="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white border-t border-slate-200 ${isSuperAdmin ? 'grid-cols-3' : 'grid-cols-2'} grid py-2.5 px-3 z-20">
-          <button onclick="window.appState.tab='list'; window.appState.selectedPostId=null; renderApp();" class="flex flex-col items-center text-xs font-bold ${tab === 'list' ? 'text-blue-900' : 'text-slate-400'}">
-            <span>접수 목록</span>
-          </button>
-          <button onclick="window.appState.tab='write'; window.appState.selectedPostId=null; renderApp();" class="flex flex-col items-center text-xs font-bold ${tab === 'write' ? 'text-blue-900' : 'text-slate-400'}">
-            <span>글쓰기 · 연차</span>
-          </button>
-          ${isSuperAdmin ? `
-            <button onclick="window.appState.tab='users'; window.appState.selectedPostId=null; renderApp();" class="flex flex-col items-center text-xs font-bold ${tab === 'users' ? 'text-blue-900' : 'text-slate-400'}">
-              <span>인원 · 권한</span>
-            </button>` : ""}
-        </nav>
-      </div>`;
-
-      root.innerHTML = html;
-    };
-
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
-    }
-  </script>
-</head>
-<body class="bg-slate-100 text-slate-900 select-none">
-  <div id="app">
-    <div class="min-h-screen flex items-center justify-center text-sm text-slate-500">시스템 불러오는 중...</div>
-  </div>
-</body>
-</html>
+          <button onclick="window.appState.tab='list
