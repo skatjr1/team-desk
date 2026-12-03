@@ -7,10 +7,12 @@
   <title>현장 소통·연차 신청 시스템</title>
   <link rel="manifest" href="./manifest.json" />
   <script src="https://cdn.tailwindcss.com"></script>
-  <!-- Firebase SDK -->
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-    import { getFirestore, collection, addDoc, onSnapshot, doc, updateDoc, arrayUnion, query, orderBy } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+    import {
+      getFirestore, collection, doc, setDoc, addDoc, getDoc,
+      onSnapshot, updateDoc, arrayUnion, query, orderBy
+    } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
     // ==========================================
     // [1] 본인의 Firebase 설정값으로 교체하세요
@@ -25,35 +27,70 @@
     };
 
     // ==========================================
-    // [2] 사내 사용자 명단 및 권한 설정 (30명 등록)
-    // role: 'user'(일반), 'leader'(파트장), 'assignee'(지정담당자), 'admin'(전체관리자)
+    // [2] 최초 기본 관리자 계정 (사번 / 비밀번호)
     // ==========================================
-    const USERS = [
-      { id: "1001", pw: "1001", name: "김민수", part: "1파트", role: "user", title: "일반 직원" },
-      { id: "1002", pw: "1002", name: "이현우", part: "1파트", role: "leader", title: "1파트장" },
-      { id: "2001", pw: "2001", name: "정수진", part: "2파트", role: "user", title: "일반 직원" },
-      { id: "2002", pw: "2002", name: "강동훈", part: "2파트", role: "leader", title: "2파트장" },
-      { id: "3001", pw: "3001", name: "박지훈", part: "총무·인사팀", role: "assignee", title: "지정 담당자" },
-      { id: "9001", pw: "9001", name: "최영진", part: "운영관리실", role: "admin", title: "전체 관리자" }
+    const DEFAULT_ADMINS = [
+      { id: "120150", pw: "120150", name: "전체관리자", part: "운영관리실", role: "admin", title: "전체 관리자" },
+      { id: "20262222", pw: "20262222", name: "지정관리자", part: "지정담당부서", role: "assignee", title: "지정 관리자" }
     ];
 
-    const ASSIGNEES = ["미지정", "박지훈 (총무·인사팀)", "이현우 (1파트장)", "강동훈 (2파트장)", "최영진 (운영관리실)"];
+    const ROLE_LABELS = {
+      user: "일반 직원",
+      leader: "파트장",
+      assignee: "지정 관리자",
+      admin: "전체 관리자"
+    };
 
-    // Firebase 초기화
+    const ASSIGNEES = [
+      "미지정",
+      "지정관리자 (20262222)",
+      "전체관리자 (120150)"
+    ];
+
     const app = initializeApp(firebaseConfig);
     const db = getFirestore(app);
     const postsCol = collection(db, "posts");
+    const usersCol = collection(db, "users");
 
-    // 앱 전역 상태
+    // 기본 관리자 계정 DB 보장
+    async function ensureDefaultAdmins() {
+      for (const adm of DEFAULT_ADMINS) {
+        const ref = doc(db, "users", adm.id);
+        const snap = await getDoc(ref);
+        if (!snap.exists()) {
+          await setDoc(ref, { ...adm, createdAt: Date.now() });
+        }
+      }
+    }
+    ensureDefaultAdmins().catch(console.error);
+
     window.appState = {
       currentUser: JSON.parse(localStorage.getItem("team_app_user") || "null"),
+      authMode: "login", // 'login' | 'signup'
+      users: [],
       posts: [],
       tab: "list",
       filterCat: "전체",
       selectedPostId: null
     };
 
-    // 실시간 데이터 구독
+    // 사용자 목록 실시간 구독
+    onSnapshot(usersCol, (snapshot) => {
+      const list = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+      window.appState.users = list;
+
+      // 로그인 중인 내 정보가 DB에서 수정되었을 때 동기화
+      if (window.appState.currentUser) {
+        const updatedMe = list.find(u => u.id === window.appState.currentUser.id);
+        if (updatedMe) {
+          window.appState.currentUser = updatedMe;
+          localStorage.setItem("team_app_user", JSON.stringify(updatedMe));
+        }
+      }
+      renderApp();
+    });
+
+    // 게시글 실시간 구독
     const q = query(postsCol, orderBy("createdAt", "desc"));
     onSnapshot(q, (snapshot) => {
       window.appState.posts = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -63,20 +100,74 @@
       document.getElementById("app").innerHTML = `
         <div class="p-6 max-w-md mx-auto mt-10 bg-red-50 border border-red-200 rounded-2xl text-center">
           <h2 class="font-bold text-red-700 text-lg mb-2">Firebase 설정 연결 필요</h2>
-          <p class="text-xs text-red-600 leading-relaxed">index.html 파일 상단의 firebaseConfig 값을 본인의 Firebase 프로젝트 설정값으로 교체해 주세요.</p>
+          <p class="text-xs text-red-600 leading-relaxed">index.html 상단의 firebaseConfig 값을 본인의 Firebase 프로젝트 설정값으로 교체해 주세요.</p>
         </div>`;
     });
 
+    // 간편 가입 처리 (이름, 사번, 비밀번호)
+    window.handleSignup = async (e) => {
+      e.preventDefault();
+      const name = document.getElementById("signupName").value.trim();
+      const id = document.getElementById("signupId").value.trim();
+      const pw = document.getElementById("signupPw").value.trim();
+      const part = (document.getElementById("signupPart")?.value || "").trim() || "현장";
+
+      if (!name || !id || !pw) {
+        alert("이름, 사번, 비밀번호를 모두 입력해 주세요.");
+        return;
+      }
+
+      const userRef = doc(db, "users", id);
+      const existsSnap = await getDoc(userRef);
+      if (existsSnap.exists()) {
+        alert("이미 등록된 사번입니다. 로그인해 주세요.");
+        return;
+      }
+
+      const newUser = {
+        id,
+        pw,
+        name,
+        part,
+        role: "user",
+        title: "일반 직원",
+        createdAt: Date.now()
+      };
+
+      await setDoc(userRef, newUser);
+      alert("가입이 완료되었습니다! 가입한 사번과 비밀번호로 로그인해 주세요.");
+      window.appState.authMode = "login";
+      renderApp();
+      setTimeout(() => {
+        const loginIdEl = document.getElementById("loginId");
+        if (loginIdEl) loginIdEl.value = id;
+      }, 50);
+    };
+
     // 로그인 처리
-    window.handleLogin = (e) => {
+    window.handleLogin = async (e) => {
       e.preventDefault();
       const empId = document.getElementById("loginId").value.trim();
       const empPw = document.getElementById("loginPw").value.trim();
-      const found = USERS.find(u => u.id === empId && u.pw === empPw);
+
+      // 기본 관리자 우선 체크
+      const defaultAdm = DEFAULT_ADMINS.find(u => u.id === empId && u.pw === empPw);
+      if (defaultAdm) {
+        const ref = doc(db, "users", defaultAdm.id);
+        const snap = await getDoc(ref);
+        const userObj = snap.exists() ? { id: snap.id, ...snap.data() } : defaultAdm;
+        window.appState.currentUser = userObj;
+        localStorage.setItem("team_app_user", JSON.stringify(userObj));
+        renderApp();
+        return;
+      }
+
+      const found = window.appState.users.find(u => String(u.id) === empId && String(u.pw) === empPw);
       if (!found) {
         alert("사번 또는 비밀번호가 일치하지 않습니다.");
         return;
       }
+
       window.appState.currentUser = found;
       localStorage.setItem("team_app_user", JSON.stringify(found));
       renderApp();
@@ -85,8 +176,21 @@
     window.handleLogout = () => {
       window.appState.currentUser = null;
       window.appState.selectedPostId = null;
+      window.appState.tab = "list";
       localStorage.removeItem("team_app_user");
       renderApp();
+    };
+
+    // 전체 관리자: 직원 권한/파트 변경
+    window.changeUserRole = async (targetId, newRole) => {
+      await updateDoc(doc(db, "users", targetId), {
+        role: newRole,
+        title: ROLE_LABELS[newRole] || "일반 직원"
+      });
+    };
+
+    window.changeUserPart = async (targetId, newPart) => {
+      await updateDoc(doc(db, "users", targetId), { part: newPart.trim() || "현장" });
     };
 
     // 새 글 / 연차 신청 등록
@@ -155,7 +259,7 @@
 
       await updateDoc(doc(db, "posts", postId), {
         comments: arrayUnion({
-          author: `${u.name} (${u.title})`,
+          author: `${u.name} (${u.title || ROLE_LABELS[u.role] || '직원'})`,
           text,
           time
         })
@@ -163,78 +267,114 @@
       input.value = "";
     };
 
-    // 열람 권한 필터링 (핵심 보안 로직)
+    // 열람 권한: 파트장 + 전체 관리자 + 지정 관리자 + 본인 작성글
     function getVisiblePosts() {
       const u = window.appState.currentUser;
       if (!u) return [];
       return window.appState.posts.filter(p => {
-        if (u.role === "admin") return true; // 전체 관리자: 전체 열람
-        if (u.role === "leader") return p.authorPart === u.part || p.authorId === u.id; // 파트장: 소속 파트 + 본인 글
-        if (u.role === "assignee") return p.assignee.includes(u.name) || p.authorId === u.id; // 지정 담당자: 배정된 글 + 본인 글
-        return p.authorId === u.id; // 일반 직원: 본인 작성 글만
+        if (u.role === "admin") return true;
+        if (u.role === "assignee") return true;
+        if (u.role === "leader") return p.authorPart === u.part || p.authorId === u.id;
+        return p.authorId === u.id;
       });
     }
 
-    // UI 렌더링
     window.renderApp = () => {
       const root = document.getElementById("app");
-      const { currentUser: u, tab, filterCat, selectedPostId } = window.appState;
+      const { currentUser: u, authMode, tab, filterCat, selectedPostId, users } = window.appState;
 
-      // 1. 로그인 화면
+      // 1. 로그인 / 간편 가입 화면
       if (!u) {
+        if (authMode === "signup") {
+          root.innerHTML = `
+            <div class="min-h-screen flex flex-col justify-center px-6 bg-slate-50 max-w-md mx-auto">
+              <div class="bg-white p-7 rounded-3xl shadow-sm border border-slate-200">
+                <div class="w-12 h-12 bg-blue-900 text-white rounded-2xl flex items-center justify-center font-bold text-lg mb-4">가입</div>
+                <h1 class="text-xl font-bold text-slate-900">간편 가입하기</h1>
+                <p class="text-xs text-slate-500 mt-1 mb-5">이름, 사번, 비밀번호를 입력해 계정을 만드세요.</p>
+
+                <form onsubmit="handleSignup(event)" class="space-y-3.5">
+                  <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">이름</label>
+                    <input id="signupName" type="text" required placeholder="예: 홍길동" class="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-blue-800" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">사번</label>
+                    <input id="signupId" type="text" required placeholder="사번 입력 (로그인 아이디)" class="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-blue-800" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">비밀번호</label>
+                    <input id="signupPw" type="password" required placeholder="비밀번호 설정" class="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-blue-800" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">소속 파트 (선택)</label>
+                    <input id="signupPart" type="text" placeholder="예: 1파트, 시설파트 등" class="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-blue-800" />
+                  </div>
+                  <button type="submit" class="w-full bg-blue-900 text-white font-bold py-3.5 rounded-xl text-sm shadow-sm mt-2">가입 완료</button>
+                </form>
+
+                <button onclick="window.appState.authMode='login'; renderApp();" class="w-full mt-3 py-2.5 text-xs font-bold text-slate-600 bg-slate-100 rounded-xl">
+                  이미 계정이 있나요? 로그인으로 돌아가기
+                </button>
+              </div>
+            </div>`;
+          return;
+        }
+
         root.innerHTML = `
           <div class="min-h-screen flex flex-col justify-center px-6 bg-slate-50 max-w-md mx-auto">
             <div class="bg-white p-7 rounded-3xl shadow-sm border border-slate-200">
               <div class="w-12 h-12 bg-blue-900 text-white rounded-2xl flex items-center justify-center font-bold text-xl mb-4">소통</div>
               <h1 class="text-xl font-bold text-slate-900">현장 소통 · 연차 신청</h1>
-              <p class="text-xs text-slate-500 mt-1 mb-6">사번과 비밀번호를 입력해 로그인하세요.</p>
+              <p class="text-xs text-slate-500 mt-1 mb-6">가입한 사번과 비밀번호를 입력하세요.</p>
+
               <form onsubmit="handleLogin(event)" class="space-y-4">
                 <div>
                   <label class="block text-xs font-bold text-slate-700 mb-1">사번</label>
-                  <input id="loginId" type="text" required placeholder="예: 1001" class="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-blue-800" />
+                  <input id="loginId" type="text" required placeholder="사번 입력" class="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-blue-800" />
                 </div>
                 <div>
                   <label class="block text-xs font-bold text-slate-700 mb-1">비밀번호</label>
                   <input id="loginPw" type="password" required placeholder="비밀번호 입력" class="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-blue-800" />
                 </div>
-                <button type="submit" class="w-full bg-blue-900 text-white font-bold py-3.5 rounded-xl text-sm shadow-sm active:scale-98">로그인</button>
+                <button type="submit" class="w-full bg-blue-900 text-white font-bold py-3.5 rounded-xl text-sm shadow-sm">로그인</button>
               </form>
-              <div class="mt-6 p-3 bg-slate-50 rounded-xl text-[11px] text-slate-500 space-y-1">
-                <p class="font-bold text-slate-700">테스트 계정 안내 (초기 설정):</p>
-                <p>• 일반직원(1파트): 1001 / 1001</p>
-                <p>• 1파트장: 1002 / 1002</p>
-                <p>• 지정담당자: 3001 / 3001</p>
-                <p>• 전체관리자: 9001 / 9001</p>
+
+              <div class="mt-5 pt-4 border-t border-slate-100 text-center">
+                <button onclick="window.appState.authMode='signup'; renderApp();" class="w-full py-3 rounded-xl border border-blue-900 text-blue-900 font-bold text-xs">
+                  간편 가입하기 (이름 · 사번 · 비밀번호)
+                </button>
               </div>
             </div>
           </div>`;
         return;
       }
 
+      const roleLabel = u.title || ROLE_LABELS[u.role] || "일반 직원";
+      const isManager = ["leader", "assignee", "admin"].includes(u.role);
+      const isSuperAdmin = u.role === "admin";
       const visiblePosts = getVisiblePosts();
       const filteredPosts = filterCat === "전체" ? visiblePosts : visiblePosts.filter(p => p.category === filterCat);
       const selectedPost = visiblePosts.find(p => p.id === selectedPostId);
-      const isManager = ["leader", "assignee", "admin"].includes(u.role);
 
-      // 상단 헤더
       let html = `
         <div class="max-w-md mx-auto min-h-screen bg-slate-50 pb-24 flex flex-col">
           <header class="bg-blue-900 text-white px-5 pt-5 pb-4 sticky top-0 z-20 shadow-sm">
             <div class="flex justify-between items-center">
               <div>
-                <span class="text-[11px] bg-blue-800 px-2 py-0.5 rounded-full text-blue-100">${u.part} · ${u.title}</span>
-                <h1 class="text-lg font-bold mt-1">${u.name}님 환영합니다</h1>
+                <span class="text-[11px] bg-blue-800 px-2 py-0.5 rounded-full text-blue-100">${u.part || '소속'} · ${roleLabel}</span>
+                <h1 class="text-lg font-bold mt-1">${u.name}님 (${u.id})</h1>
               </div>
               <button onclick="handleLogout()" class="text-xs bg-blue-800/80 hover:bg-blue-700 px-3 py-1.5 rounded-lg">로그아웃</button>
             </div>
           </header>`;
 
-      // 2. 상세 보기 화면
+      // 2. 상세 보기
       if (selectedPost) {
         const statusColor = selectedPost.status === "처리완료" ? "bg-emerald-100 text-emerald-700" : selectedPost.status === "검토중" ? "bg-amber-100 text-amber-700" : "bg-slate-200 text-slate-700";
         html += `
           <main class="p-4 space-y-4 flex-1">
-            <button onclick="window.appState.selectedPostId=null; renderApp();" class="text-xs font-bold text-blue-900 flex items-center gap-1">← 목록으로 돌아가기</button>
+            <button onclick="window.appState.selectedPostId=null; renderApp();" class="text-xs font-bold text-blue-900">← 목록으로 돌아가기</button>
 
             <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
               <div class="flex justify-between items-center">
@@ -244,7 +384,7 @@
 
               ${isManager ? `
                 <div class="bg-indigo-50 border border-indigo-100 px-3 py-2 rounded-xl text-xs text-indigo-900 font-semibold">
-                  🔒 작성자 확인됨: ${selectedPost.authorName} (${selectedPost.authorId} · ${selectedPost.authorPart})
+                  작성자 확인됨: ${selectedPost.authorName} (사번 ${selectedPost.authorId} · ${selectedPost.authorPart})
                 </div>` : ""}
 
               <h2 class="text-base font-bold text-slate-900">${selectedPost.title}</h2>
@@ -254,7 +394,7 @@
                 <div class="bg-amber-50 border border-amber-200 p-3 rounded-xl text-xs text-amber-900 space-y-1">
                   <p><strong>• 연차 구분:</strong> ${selectedPost.leaveInfo.type}</p>
                   <p><strong>• 희망 사용일:</strong> ${selectedPost.leaveInfo.date}</p>
-                  <p><strong>• 대직자(대체근무):</strong> ${selectedPost.leaveInfo.substitute}</p>
+                  <p><strong>• 대직자:</strong> ${selectedPost.leaveInfo.substitute}</p>
                 </div>` : ""}
 
               <div class="text-sm text-slate-700 whitespace-pre-line pt-2 border-t border-slate-100 leading-relaxed">${selectedPost.content}</div>
@@ -265,7 +405,7 @@
                 <h3 class="text-xs font-bold text-blue-900">관리자 · 파트장 처리 패널</h3>
                 <div class="grid grid-cols-2 gap-2">
                   <div>
-                    <label class="block text-[11px] text-slate-500 mb-1">진행 상태 변경</label>
+                    <label class="block text-[11px] text-slate-500 mb-1">진행 상태</label>
                     <select onchange="updatePostField('${selectedPost.id}', 'status', this.value)" class="w-full text-xs border border-slate-200 rounded-lg p-2 bg-slate-50">
                       <option value="접수대기" ${selectedPost.status === '접수대기' ? 'selected' : ''}>접수대기</option>
                       <option value="검토중" ${selectedPost.status === '검토중' ? 'selected' : ''}>검토중</option>
@@ -273,27 +413,27 @@
                     </select>
                   </div>
                   <div>
-                    <label class="block text-[11px] text-slate-500 mb-1">지정 담당자 배정</label>
+                    <label class="block text-[11px] text-slate-500 mb-1">지정 담당자</label>
                     <select onchange="updatePostField('${selectedPost.id}', 'assignee', this.value)" class="w-full text-xs border border-slate-200 rounded-lg p-2 bg-slate-50">
                       ${ASSIGNEES.map(a => `<option value="${a}" ${selectedPost.assignee === a ? 'selected' : ''}>${a}</option>`).join('')}
                     </select>
                   </div>
                 </div>
                 <div>
-                  <label class="block text-[11px] text-slate-500 mb-1">공식 처리 결과 / 승인 안내</label>
+                  <label class="block text-[11px] text-slate-500 mb-1">공식 답변 / 처리 결과</label>
                   <textarea id="officialReplyInput" rows="3" placeholder="처리 결과나 연차 승인 여부를 입력하세요." class="w-full text-xs border border-slate-200 rounded-xl p-2.5">${selectedPost.officialReply || ''}</textarea>
-                  <button onclick="saveOfficialReply('${selectedPost.id}')" class="mt-2 w-full bg-blue-900 text-white text-xs font-bold py-2.5 rounded-xl">공식 답변 저장 및 완료 처리</button>
+                  <button onclick="saveOfficialReply('${selectedPost.id}')" class="mt-2 w-full bg-blue-900 text-white text-xs font-bold py-2.5 rounded-xl">공식 답변 저장</button>
                 </div>
               </div>` : ""}
 
             ${selectedPost.officialReply ? `
               <div class="bg-emerald-50 border border-emerald-200 p-4 rounded-2xl space-y-1">
-                <span class="text-xs font-bold text-emerald-800">✅ 관리자 공식 답변</span>
+                <span class="text-xs font-bold text-emerald-800">관리자 공식 답변</span>
                 <p class="text-sm text-emerald-950 whitespace-pre-line">${selectedPost.officialReply}</p>
               </div>` : ""}
 
             <div class="bg-white p-4 rounded-2xl border border-slate-200 space-y-3">
-              <h3 class="text-xs font-bold text-slate-800">소통 댓글 (${(selectedPost.comments || []).length})</h3>
+              <h3 class="text-xs font-bold text-slate-800">댓글 (${(selectedPost.comments || []).length})</h3>
               <div class="space-y-2">
                 ${(selectedPost.comments || []).map(c => `
                   <div class="bg-slate-50 p-3 rounded-xl text-xs">
@@ -306,19 +446,19 @@
                 `).join('') || '<p class="text-xs text-slate-400">등록된 댓글이 없습니다.</p>'}
               </div>
               <form onsubmit="addComment(event, '${selectedPost.id}')" class="flex gap-2 pt-2">
-                <input id="commentInput" type="text" placeholder="추가 문의나 답변을 입력하세요..." class="flex-1 text-xs border border-slate-200 rounded-xl px-3 py-2.5" />
+                <input id="commentInput" type="text" placeholder="댓글을 입력하세요..." class="flex-1 text-xs border border-slate-200 rounded-xl px-3 py-2.5" />
                 <button type="submit" class="bg-slate-800 text-white text-xs font-bold px-4 rounded-xl">등록</button>
               </form>
             </div>
           </main>`;
       }
-      // 3. 글쓰기 / 연차 신청 탭
+      // 3. 글쓰기 / 연차 신청
       else if (tab === "write") {
         html += `
           <main class="p-4 flex-1">
             <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
               <h2 class="text-base font-bold text-slate-900 mb-1">새 글 및 연차 신청</h2>
-              <p class="text-xs text-slate-500 mb-4">작성자 정보(${u.part} ${u.name})는 파트장 및 관리자에게만 확인됩니다.</p>
+              <p class="text-xs text-slate-500 mb-4">작성자 정보(${u.name} · ${u.id})는 파트장 및 관리자에게 확인됩니다.</p>
 
               <form onsubmit="handleCreatePost(event)" class="space-y-4">
                 <div>
@@ -332,7 +472,7 @@
                 </div>
 
                 <div id="leaveFields" class="hidden bg-amber-50 p-3.5 rounded-xl border border-amber-200 space-y-3">
-                  <p class="text-xs font-bold text-amber-900">📅 연차 신청 상세 정보</p>
+                  <p class="text-xs font-bold text-amber-900">연차 신청 상세 정보</p>
                   <div class="grid grid-cols-2 gap-2">
                     <div>
                       <label class="block text-[11px] font-bold text-amber-800 mb-1">연차 종류</label>
@@ -349,8 +489,8 @@
                     </div>
                   </div>
                   <div>
-                    <label class="block text-[11px] font-bold text-amber-800 mb-1">대직자 (업무 대체자)</label>
-                    <input id="leaveSub" type="text" placeholder="예: 홍길동 (없으면 비워두세요)" class="w-full text-xs border border-amber-200 rounded-lg p-2 bg-white" />
+                    <label class="block text-[11px] font-bold text-amber-800 mb-1">대직자</label>
+                    <input id="leaveSub" type="text" placeholder="대체 근무자 이름 (없으면 비워두세요)" class="w-full text-xs border border-amber-200 rounded-lg p-2 bg-white" />
                   </div>
                 </div>
 
@@ -369,12 +509,51 @@
             </div>
           </main>`;
       }
-      // 4. 목록 화면 (기본)
+      // 4. 가입 인원 및 권한 관리 (전체 관리자 전용)
+      else if (tab === "users" && isSuperAdmin) {
+        html += `
+          <main class="p-4 space-y-3 flex-1">
+            <div class="bg-white p-4 rounded-2xl border border-slate-200">
+              <h2 class="text-sm font-bold text-slate-900">가입 인원 및 권한 관리 (${users.length}명)</h2>
+              <p class="text-xs text-slate-500 mt-0.5">가입한 직원의 파트 및 열람 권한을 바로 지정할 수 있습니다.</p>
+            </div>
+
+            <div class="space-y-2.5">
+              ${users.map(mem => `
+                <div class="bg-white p-4 rounded-2xl border border-slate-200 space-y-2.5">
+                  <div class="flex justify-between items-center">
+                    <div>
+                      <span class="text-sm font-bold text-slate-900">${mem.name}</span>
+                      <span class="text-xs text-slate-500 ml-1">(${mem.id})</span>
+                    </div>
+                    <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-900">${mem.title || ROLE_LABELS[mem.role] || '일반 직원'}</span>
+                  </div>
+                  <div class="grid grid-cols-2 gap-2">
+                    <div>
+                      <label class="block text-[10px] text-slate-400 mb-0.5">소속 파트</label>
+                      <input type="text" value="${mem.part || ''}" onchange="changeUserPart('${mem.id}', this.value)" class="w-full text-xs border border-slate-200 rounded-lg px-2.5 py-1.5" />
+                    </div>
+                    <div>
+                      <label class="block text-[10px] text-slate-400 mb-0.5">권한 등급</label>
+                      <select onchange="changeUserRole('${mem.id}', this.value)" class="w-full text-xs border border-slate-200 rounded-lg px-2 py-1.5 bg-slate-50">
+                        <option value="user" ${mem.role === 'user' ? 'selected' : ''}>일반 직원</option>
+                        <option value="leader" ${mem.role === 'leader' ? 'selected' : ''}>파트장</option>
+                        <option value="assignee" ${mem.role === 'assignee' ? 'selected' : ''}>지정 관리자</option>
+                        <option value="admin" ${mem.role === 'admin' ? 'selected' : ''}>전체 관리자</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </main>`;
+      }
+      // 5. 목록 화면
       else {
         const cats = ["전체", "애로사항", "업무 개선 건의", "연차 신청", "고충 및 불편사항"];
         html += `
           <main class="p-4 space-y-3 flex-1">
-            <div class="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+            <div class="flex gap-1.5 overflow-x-auto pb-1">
               ${cats.map(c => `
                 <button onclick="window.appState.filterCat='${c}'; renderApp();" class="px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap ${filterCat === c ? 'bg-blue-900 text-white' : 'bg-white text-slate-600 border border-slate-200'}">
                   ${c}
@@ -384,7 +563,7 @@
 
             <div class="text-[11px] text-slate-500 px-1 flex justify-between">
               <span>열람 가능 문서: <strong>${filteredPosts.length}건</strong></span>
-              <span>${u.role === 'user' ? '본인 작성글만 표시됨' : '권한 범위 내 작성자 실명 표시됨'}</span>
+              <span>${u.role === 'user' ? '본인 작성글만 표시됨' : '권한 범위 내 작성자 표시됨'}</span>
             </div>
 
             <div class="space-y-2.5">
@@ -397,7 +576,7 @@
                       <span class="text-[11px] font-bold px-2 py-0.5 rounded-full ${badge}">${p.status}</span>
                     </div>
                     <h3 class="text-sm font-bold text-slate-900 line-clamp-1">${p.title}</h3>
-                    ${p.leaveInfo ? `<p class="text-xs text-amber-800 font-medium">📅 ${p.leaveInfo.type} (${p.leaveInfo.date || '날짜미정'})</p>` : ""}
+                    ${p.leaveInfo ? `<p class="text-xs text-amber-800 font-medium">연차: ${p.leaveInfo.type} (${p.leaveInfo.date || '날짜미정'})</p>` : ""}
                     <div class="flex justify-between items-center text-[11px] text-slate-400 pt-1 border-t border-slate-100">
                       <span>${isManager ? `작성자: <strong class="text-slate-600">${p.authorName}(${p.authorPart})</strong>` : '비공개 접수'}</span>
                       <span>${p.dateStr}</span>
@@ -406,29 +585,32 @@
                 `;
               }).join('') || `
                 <div class="text-center py-12 bg-white rounded-2xl border border-slate-200 text-xs text-slate-400">
-                  해당 조건에 등록된 내역이 없습니다.
+                  등록된 내역이 없습니다.
                 </div>
               `}
             </div>
           </main>`;
       }
 
-      // 하단 내비게이션 바
+      // 하단 내비게이션
       html += `
-        <nav class="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white border-t border-slate-200 grid grid-cols-2 py-2.5 px-4 z-20">
+        <nav class="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white border-t border-slate-200 ${isSuperAdmin ? 'grid-cols-3' : 'grid-cols-2'} grid py-2.5 px-3 z-20">
           <button onclick="window.appState.tab='list'; window.appState.selectedPostId=null; renderApp();" class="flex flex-col items-center text-xs font-bold ${tab === 'list' ? 'text-blue-900' : 'text-slate-400'}">
-            <span>📋 접수 목록 · 결과</span>
+            <span>접수 목록</span>
           </button>
           <button onclick="window.appState.tab='write'; window.appState.selectedPostId=null; renderApp();" class="flex flex-col items-center text-xs font-bold ${tab === 'write' ? 'text-blue-900' : 'text-slate-400'}">
-            <span>✍️ 글쓰기 · 연차신청</span>
+            <span>글쓰기 · 연차</span>
           </button>
+          ${isSuperAdmin ? `
+            <button onclick="window.appState.tab='users'; window.appState.selectedPostId=null; renderApp();" class="flex flex-col items-center text-xs font-bold ${tab === 'users' ? 'text-blue-900' : 'text-slate-400'}">
+              <span>인원 · 권한</span>
+            </button>` : ""}
         </nav>
       </div>`;
 
       root.innerHTML = html;
     };
 
-    // 서비스 워커 등록 (앱 설치 지원)
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('./sw.js').catch(() => {});
     }
