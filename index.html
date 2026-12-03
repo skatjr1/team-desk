@@ -1,809 +1,451 @@
 <!DOCTYPE html>
 <html lang="ko">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <meta name="theme-color" content="#1e3a8a" />
-  <title>현장 소통·연차 신청 시스템</title>
-  <link rel="manifest" href="./manifest.json" />
-  <script src="https://cdn.tailwindcss.com"></script>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<meta name="theme-color" content="#1e3a8a" />
+<title>현장 소통·연차 신청 시스템</title>
+<link rel="manifest" href="./manifest.json" />
+<script src="https://cdn.tailwindcss.com"></script>
 </head>
-<body class="bg-slate-100 text-slate-900 select-none">
-  <div id="app">
-    <div class="min-h-screen flex items-center justify-center text-sm text-slate-500">시스템 불러오는 중...</div>
-  </div>
+<body class="bg-slate-100 text-slate-900">
+<div id="app"><div class="min-h-screen flex items-center justify-center text-sm text-slate-500">시스템 불러오는 중...</div></div>
+<script>
+// ===== 설정: Firebase 콘솔에서 복사해 큰따옴표 안에 넣으세요 =====
+const FIREBASE_DB_URL = "https://a2pt-6e462-default-rtdb.asia-southeast1.firebasedatabase.app/";   // 예: https://xxxx-default-rtdb.asia-southeast1.firebasedatabase.app (끝에 / 없이)
+const FIREBASE_API_KEY = "";  // 프로젝트 설정 > 일반 > 웹 API 키
+// ================================================================
 
-  <script>
-    // ==========================================
-    // [선택] Firebase Realtime DB URL이 있다면 넣으세요 (비워도 즉시 작동)
-    // 예: "https://내프로젝트-default-rtdb.asia-southeast1.firebasedatabase.app"
-    // ==========================================
-    const FIREBASE_DB_URL = "";
+const ROLE_LABELS = { user: "일반 직원", leader: "파트장", assignee: "지정 관리자", admin: "전체 관리자" };
+const ASSIGNEES = ["미지정", "지정관리자 (20262222)", "관리자 (120150)"];
+const CATS = ["애로사항", "업무 개선 건의", "연차 신청", "고충 및 불편사항"];
+const LEAVE_TYPES = ["연차 (종일)", "오전 반차", "오후 반차", "경조사·병가"];
+const INP = "w-full text-sm border border-slate-200 rounded-xl p-2.5 bg-white";
+const BTN = "w-full bg-blue-900 text-white font-bold py-3 rounded-xl text-sm shadow-sm";
+const CARD = "bg-white p-4 rounded-2xl border border-slate-200 shadow-sm";
+const LBL = "block text-xs font-bold text-slate-700 mb-1";
 
-    // ==========================================
-    // 최초 관리자 계정 (사번 / 비밀번호)
-    // ==========================================
-    const DEFAULT_ADMINS = [
-      { id: "120150", pw: "120150", name: "관리자", part: "운영관리실", role: "admin", title: "전체 관리자" },
-      { id: "20262222", pw: "20262222", name: "지정관리자", part: "지정담당부서", role: "assignee", title: "지정 관리자" }
-    ];
+var USERS = [], POSTS = [], streams = [];
+var tok = JSON.parse(localStorage.getItem("td_tok") || "null");
+var booting = !!tok;
+const state = { currentUser: null, authMode: "login", tab: "list", filterCat: "전체", selectedPostId: null, editingPostId: null };
 
-    const ROLE_LABELS = {
-      user: "일반 직원",
-      leader: "파트장",
-      assignee: "지정 관리자",
-      admin: "전체 관리자"
-    };
+// ---------- 로그인/DB 통신 ----------
+function idToEmail(id) { return String(id).trim().toLowerCase() + "@team-desk.local"; }
+function saveTok(d) {
+  tok = { idToken: d.idToken || d.id_token, refreshToken: d.refreshToken || d.refresh_token, uid: d.localId || d.user_id,
+          exp: Date.now() + (Number(d.expiresIn || d.expires_in) - 120) * 1000 };
+  localStorage.setItem("td_tok", JSON.stringify(tok));
+}
+function clearTok() { tok = null; localStorage.removeItem("td_tok"); }
 
-    const ASSIGNEES = [
-      "미지정",
-      "지정관리자 (20262222)",
-      "관리자 (120150)"
-    ];
+async function authCall(kind, body) {
+  var r = await fetch("https://identitytoolkit.googleapis.com/v1/accounts:" + kind + "?key=" + FIREBASE_API_KEY, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  var d = await r.json();
+  if (!r.ok) throw new Error((d.error && d.error.message) || "error");
+  return d;
+}
+async function getToken() {
+  if (!tok) return null;
+  if (Date.now() < tok.exp) return tok.idToken;
+  var r = await fetch("https://securetoken.googleapis.com/v1/token?key=" + FIREBASE_API_KEY, {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: "grant_type=refresh_token&refresh_token=" + encodeURIComponent(tok.refreshToken) });
+  var d = await r.json();
+  if (!r.ok) { clearTok(); return null; }
+  saveTok(d);
+  return tok.idToken;
+}
+async function db(method, path, body) {
+  var t = await getToken();
+  if (!t) throw new Error("login");
+  var r = await fetch(FIREBASE_DB_URL + "/" + path + ".json?auth=" + t, {
+    method: method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (!r.ok) throw new Error("db " + r.status);
+  return r.json();
+}
+function dbw(method, path, body) {
+  db(method, path, body).catch(function () { alert("저장 실패 (권한 또는 네트워크). 다시 시도해 주세요."); });
+}
 
-    const STORAGE_USERS = "team_system_users_v2";
-    const STORAGE_POSTS = "team_system_posts_v2";
-    const STORAGE_SESSION = "team_system_session_v2";
+// ---------- 실시간 수신 ----------
+function setPath(root, parts, value) {
+  var o = root;
+  for (var i = 0; i < parts.length - 1; i++) {
+    if (typeof o[parts[i]] !== "object" || o[parts[i]] === null) o[parts[i]] = {};
+    o = o[parts[i]];
+  }
+  var last = parts[parts.length - 1];
+  if (value === null || value === undefined) delete o[last]; else o[last] = value;
+}
+function safeRender() {
+  var a = document.activeElement;
+  if (!state.currentUser || state.tab === "write" || state.editingPostId) return;
+  if (a && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return;
+  renderApp();
+}
+function stream(path, query, onData) {
+  var store = {}, es = null, dead = false;
+  function apply(p, data, merge) {
+    var parts = p.split("/").filter(Boolean);
+    if (merge) Object.keys(data || {}).forEach(function (k) { setPath(store, parts.concat(k.split("/")), data[k]); });
+    else if (!parts.length) store = data || {};
+    else setPath(store, parts, data);
+    onData(store);
+  }
+  async function open() {
+    var t = await getToken();
+    if (!t || dead) return;
+    es = new EventSource(FIREBASE_DB_URL + "/" + path + ".json?auth=" + t + (query ? "&" + query : ""));
+    es.addEventListener("put", function (e) { var m = JSON.parse(e.data); apply(m.path, m.data, false); });
+    es.addEventListener("patch", function (e) { var m = JSON.parse(e.data); apply(m.path, m.data, true); });
+    es.addEventListener("auth_revoked", function () { es.close(); if (tok) tok.exp = 0; open(); });
+    es.addEventListener("cancel", function () { dead = true; es.close(); });
+    es.onerror = function () { es.close(); if (!dead) setTimeout(open, 5000); };
+  }
+  open();
+  return { stop: function () { dead = true; if (es) es.close(); } };
+}
+function stopStreams() { streams.forEach(function (s) { s.stop(); }); streams = []; }
+function mergePosts(stores) {
+  var map = {};
+  stores.forEach(function (s) { Object.keys(s || {}).forEach(function (k) { if (s[k] && s[k].id) map[k] = s[k]; }); });
+  POSTS = Object.keys(map).map(function (k) {
+    var p = Object.assign({}, map[k]), c = p.comments;
+    p.comments = c ? Object.keys(c).sort().map(function (x) { return c[x]; }) : [];
+    return p;
+  }).sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
+  safeRender();
+}
+function startStreams() {
+  stopStreams();
+  var u = state.currentUser;
+  function q(k, v) { return "orderBy=" + encodeURIComponent(JSON.stringify(k)) + "&equalTo=" + encodeURIComponent(JSON.stringify(v)); }
+  var queries = [];
+  if (u.role === "admin" || u.role === "assignee") queries.push("");
+  else { queries.push(q("authorUid", u.uid)); if (u.role === "leader") queries.push(q("authorPart", u.part)); }
+  var stores = [];
+  queries.forEach(function (query, i) {
+    streams.push(stream("posts", query, function (s) { stores[i] = s; mergePosts(stores); }));
+  });
+  if (u.role === "admin") {
+    streams.push(stream("users", "", function (s) {
+      USERS = Object.keys(s).map(function (k) { return Object.assign({ uid: k }, s[k]); });
+      safeRender();
+    }));
+  }
+}
+async function startSession() {
+  var me = await db("GET", "users/" + tok.uid);
+  booting = false;
+  if (!me) { clearTok(); alert("가입 정보가 없는 계정입니다. 관리자에게 문의하세요."); renderApp(); return; }
+  state.currentUser = Object.assign({ uid: tok.uid }, me);
+  state.tab = "list"; state.selectedPostId = null; state.editingPostId = null;
+  USERS = [state.currentUser]; POSTS = [];
+  startStreams();
+  renderApp();
+}
 
-    function getUsers() {
-      let list = [];
-      try {
-        list = JSON.parse(localStorage.getItem(STORAGE_USERS) || "[]");
-      } catch (e) {
-        list = [];
-      }
-      const map = new Map();
-      for (const adm of DEFAULT_ADMINS) {
-        map.set(adm.id, { ...adm });
-      }
-      for (const u of list) {
-        if (!u || !u.id) continue;
-        if (String(u.id) === "120150") {
-          map.set("120150", { ...u, id: "120150", name: "관리자", title: "전체 관리자" });
-        } else {
-          map.set(String(u.id), { ...u, id: String(u.id) });
-        }
-      }
-      return Array.from(map.values());
+// ---------- 저장 (바뀐 부분만 서버로) ----------
+function savePosts(list) {
+  var old = {}, ids = {};
+  POSTS.forEach(function (p) { old[p.id] = p; });
+  list.forEach(function (p) {
+    ids[p.id] = true;
+    var o = old[p.id];
+    if (!o) {
+      var n = Object.assign({}, p, { authorUid: tok.uid });
+      if (!n.officialReply) delete n.officialReply;
+      delete n.comments;
+      dbw("PUT", "posts/" + p.id, n);
+      return;
     }
-
-    function saveUsers(list) {
-      localStorage.setItem(STORAGE_USERS, JSON.stringify(list));
-      if (FIREBASE_DB_URL) {
-        fetch(FIREBASE_DB_URL + "/users.json", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(list)
-        }).catch(function () {});
-      }
-    }
-
-    function getPosts() {
-      try {
-        return JSON.parse(localStorage.getItem(STORAGE_POSTS) || "[]");
-      } catch (e) {
-        return [];
-      }
-    }
-
-    function savePosts(list) {
-      localStorage.setItem(STORAGE_POSTS, JSON.stringify(list));
-      if (FIREBASE_DB_URL) {
-        fetch(FIREBASE_DB_URL + "/posts.json", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(list)
-        }).catch(function () {});
-      }
-    }
-
-    function getSession() {
-      try {
-        const s = JSON.parse(localStorage.getItem(STORAGE_SESSION) || "null");
-        if (!s) return null;
-        if (String(s.id) === "120150") {
-          return { ...s, name: "관리자", title: "전체 관리자" };
-        }
-        return s;
-      } catch (e) {
-        return null;
-      }
-    }
-
-    const state = {
-      currentUser: getSession(),
-      authMode: "login",
-      users: getUsers(),
-      posts: getPosts(),
-      tab: "list",
-      filterCat: "전체",
-      selectedPostId: null
-    };
-
-    function syncFromCloud() {
-      if (!FIREBASE_DB_URL) return;
-      fetch(FIREBASE_DB_URL + "/users.json")
-        .then(function (r) { return r.json(); })
-        .then(function (data) {
-          if (Array.isArray(data) && data.length > 0) {
-            localStorage.setItem(STORAGE_USERS, JSON.stringify(data));
-            state.users = getUsers();
-            if (state.currentUser) {
-              const me = state.users.find(function (u) { return String(u.id) === String(state.currentUser.id); });
-              if (me) {
-                state.currentUser = me;
-                localStorage.setItem(STORAGE_SESSION, JSON.stringify(me));
-              }
-            }
-            renderApp();
-          }
-        })
-        .catch(function () {});
-
-      fetch(FIREBASE_DB_URL + "/posts.json")
-        .then(function (r) { return r.json(); })
-        .then(function (data) {
-          if (Array.isArray(data)) {
-            localStorage.setItem(STORAGE_POSTS, JSON.stringify(data));
-            state.posts = data;
-            renderApp();
-          }
-        })
-        .catch(function () {});
-    }
-
-    window.switchAuthMode = function (mode) {
-      state.authMode = mode;
-      renderApp();
-    };
-
-    window.doLogin = function () {
-      const idEl = document.getElementById("loginId");
-      const pwEl = document.getElementById("loginPw");
-      const empId = (idEl ? idEl.value : "").trim();
-      const empPw = (pwEl ? pwEl.value : "").trim();
-
-      if (!empId) {
-        alert("사번을 입력해 주세요.");
-        if (idEl) idEl.focus();
-        return;
-      }
-      if (!empPw) {
-        alert("비밀번호를 입력해 주세요.");
-        if (pwEl) pwEl.focus();
-        return;
-      }
-
-      const users = getUsers();
-      let found = users.find(function (u) {
-        return String(u.id).trim() === empId && String(u.pw).trim() === empPw;
-      });
-
-      if (!found) {
-        alert("사번 또는 비밀번호가 일치하지 않습니다.");
-        return;
-      }
-
-      if (String(found.id) === "120150") {
-        found = { ...found, name: "관리자", title: "전체 관리자" };
-      }
-
-      state.currentUser = found;
-      state.tab = "list";
-      state.selectedPostId = null;
-      localStorage.setItem(STORAGE_SESSION, JSON.stringify(found));
-      renderApp();
-    };
-
-    window.doSignup = function () {
-      const nameEl = document.getElementById("signupName");
-      const idEl = document.getElementById("signupId");
-      const pwEl = document.getElementById("signupPw");
-      const partEl = document.getElementById("signupPart");
-
-      const name = (nameEl ? nameEl.value : "").trim();
-      const id = (idEl ? idEl.value : "").trim();
-      const pw = (pwEl ? pwEl.value : "").trim();
-      const part = (partEl ? partEl.value : "").trim() || "현장";
-
-      if (!name) {
-        alert("이름을 입력해 주세요.");
-        if (nameEl) nameEl.focus();
-        return;
-      }
-      if (!id) {
-        alert("사번을 입력해 주세요.");
-        if (idEl) idEl.focus();
-        return;
-      }
-      if (!pw) {
-        alert("비밀번호를 입력해 주세요.");
-        if (pwEl) pwEl.focus();
-        return;
-      }
-
-      const users = getUsers();
-      const exists = users.some(function (u) { return String(u.id).trim() === id; });
-      if (exists) {
-        alert("이미 등록된 사번입니다. 로그인해 주세요.");
-        return;
-      }
-
-      const newUser = {
-        id: id,
-        pw: pw,
-        name: id === "120150" ? "관리자" : name,
-        part: part,
-        role: "user",
-        title: "일반 직원",
-        createdAt: Date.now()
-      };
-
-      const nextUsers = users.concat([newUser]);
-      state.users = nextUsers;
-      saveUsers(nextUsers);
-
-      alert("가입이 완료되었습니다! 가입한 사번과 비밀번호로 로그인해 주세요.");
-      state.authMode = "login";
-      renderApp();
-      setTimeout(function () {
-        const loginIdInput = document.getElementById("loginId");
-        if (loginIdInput) loginIdInput.value = id;
-      }, 30);
-    };
-
-    window.doLogout = function () {
-      state.currentUser = null;
-      state.selectedPostId = null;
-      state.tab = "list";
-      localStorage.removeItem(STORAGE_SESSION);
-      renderApp();
-    };
-
-    window.changeUserRole = function (targetId, newRole) {
-      const nextUsers = getUsers().map(function (u) {
-        if (String(u.id) !== String(targetId)) return u;
-        return {
-          ...u,
-          name: String(u.id) === "120150" ? "관리자" : u.name,
-          role: newRole,
-          title: ROLE_LABELS[newRole] || "일반 직원"
-        };
-      });
-      state.users = nextUsers;
-      saveUsers(nextUsers);
-      renderApp();
-    };
-
-    window.changeUserPart = function (targetId, newPart) {
-      const val = (newPart || "").trim() || "현장";
-      const nextUsers = getUsers().map(function (u) {
-        if (String(u.id) !== String(targetId)) return u;
-        return { ...u, part: val };
-      });
-      state.users = nextUsers;
-      saveUsers(nextUsers);
-      renderApp();
-    };
-
-    window.toggleLeaveBox = function (catValue) {
-      const box = document.getElementById("leaveFields");
-      if (!box) return;
-      if (catValue === "연차 신청") {
-        box.classList.remove("hidden");
-      } else {
-        box.classList.add("hidden");
-      }
-    };
-
-    window.doCreatePost = function () {
-      const u = state.currentUser;
-      if (!u) return;
-
-      const catEl = document.getElementById("postCategory");
-      const titleEl = document.getElementById("postTitle");
-      const contentEl = document.getElementById("postContent");
-
-      const category = catEl ? catEl.value : "애로사항";
-      const title = (titleEl ? titleEl.value : "").trim();
-      const content = (contentEl ? contentEl.value : "").trim();
-
-      if (!title) {
-        alert("제목을 입력해 주세요.");
-        if (titleEl) titleEl.focus();
-        return;
-      }
-      if (!content) {
-        alert("상세 내용을 입력해 주세요.");
-        if (contentEl) contentEl.focus();
-        return;
-      }
-
-      let leaveInfo = null;
-      if (category === "연차 신청") {
-        const typeEl = document.getElementById("leaveType");
-        const dateEl = document.getElementById("leaveDate");
-        const subEl = document.getElementById("leaveSub");
-        leaveInfo = {
-          type: typeEl ? typeEl.value : "연차 (종일)",
-          date: dateEl ? dateEl.value : "",
-          substitute: (subEl ? subEl.value : "").trim() || "미정"
-        };
-      }
-
-      const now = new Date();
-      const dateStr =
-        now.getFullYear() + "-" +
-        String(now.getMonth() + 1).padStart(2, "0") + "-" +
-        String(now.getDate()).padStart(2, "0") + " " +
-        String(now.getHours()).padStart(2, "0") + ":" +
-        String(now.getMinutes()).padStart(2, "0");
-
-      const displayAuthorName = String(u.id) === "120150" ? "관리자" : u.name;
-
-      const newPost = {
-        id: "post_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
-        category: category,
-        title: title,
-        content: content,
-        leaveInfo: leaveInfo,
-        authorId: String(u.id),
-        authorName: displayAuthorName,
-        authorPart: u.part || "현장",
-        status: "접수대기",
-        assignee: "미지정",
-        officialReply: "",
-        comments: [],
-        createdAt: Date.now(),
-        dateStr: dateStr
-      };
-
-      const nextPosts = [newPost].concat(getPosts());
-      state.posts = nextPosts;
-      savePosts(nextPosts);
-      state.tab = "list";
-      renderApp();
-    };
-
-    window.updatePostField = function (postId, field, value) {
-      const nextPosts = getPosts().map(function (p) {
-        if (p.id !== postId) return p;
-        const copy = { ...p };
-        copy[field] = value;
-        return copy;
-      });
-      state.posts = nextPosts;
-      savePosts(nextPosts);
-      renderApp();
-    };
-
-    window.saveOfficialReply = function (postId) {
-      const replyEl = document.getElementById("officialReplyInput");
-      const val = (replyEl ? replyEl.value : "").trim();
-      const nextStatus = val ? "처리완료" : "검토중";
-      const nextPosts = getPosts().map(function (p) {
-        if (p.id !== postId) return p;
-        return { ...p, officialReply: val, status: nextStatus };
-      });
-      state.posts = nextPosts;
-      savePosts(nextPosts);
-      renderApp();
-      alert("공식 답변이 저장되었습니다.");
-    };
-
-    window.doAddComment = function (postId) {
-      const inputEl = document.getElementById("commentInput");
-      const text = (inputEl ? inputEl.value : "").trim();
-      if (!text) return;
-
-      const u = state.currentUser;
-      const displayName = String(u.id) === "120150" ? "관리자" : u.name;
-      const now = new Date();
-      const time =
-        (now.getMonth() + 1) + "/" +
-        now.getDate() + " " +
-        String(now.getHours()).padStart(2, "0") + ":" +
-        String(now.getMinutes()).padStart(2, "0");
-
-      const commentObj = {
-        author: displayName + " (" + (u.title || ROLE_LABELS[u.role] || "직원") + ")",
-        text: text,
-        time: time
-      };
-
-      const nextPosts = getPosts().map(function (p) {
-        if (p.id !== postId) return p;
-        return { ...p, comments: (p.comments || []).concat([commentObj]) };
-      });
-      state.posts = nextPosts;
-      savePosts(nextPosts);
-      renderApp();
-    };
-
-    window.setTab = function (t) {
-      state.tab = t;
-      state.selectedPostId = null;
-      renderApp();
-    };
-
-    window.setFilterCat = function (cat) {
-      state.filterCat = cat;
-      renderApp();
-    };
-
-    window.openPost = function (id) {
-      state.selectedPostId = id;
-      renderApp();
-    };
-
-    function getVisiblePosts() {
-      const u = state.currentUser;
-      if (!u) return [];
-      const posts = getPosts();
-      return posts.filter(function (p) {
-        if (u.role === "admin") return true;
-        if (u.role === "assignee") return true;
-        if (u.role === "leader") return p.authorPart === u.part || String(p.authorId) === String(u.id);
-        return String(p.authorId) === String(u.id);
-      });
-    }
-
-    function esc(str) {
-      return String(str || "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
-    }
-
-    function renderApp() {
-      const root = document.getElementById("app");
-      const u = state.currentUser;
-
-      if (!u) {
-        if (state.authMode === "signup") {
-          root.innerHTML = `
-            <div class="min-h-screen flex flex-col justify-center px-5 py-8 bg-slate-50 max-w-md mx-auto">
-              <div class="bg-white p-6 rounded-3xl shadow-sm border border-slate-200">
-                <div class="w-12 h-12 bg-blue-900 text-white rounded-2xl flex items-center justify-center font-bold text-lg mb-4">가입</div>
-                <h1 class="text-xl font-bold text-slate-900">간편 가입하기</h1>
-                <p class="text-xs text-slate-500 mt-1 mb-5">이름, 사번, 비밀번호를 입력해 계정을 만드세요.</p>
-
-                <div class="space-y-3.5">
-                  <div>
-                    <label class="block text-xs font-bold text-slate-700 mb-1">이름</label>
-                    <input id="signupName" type="text" placeholder="이름 입력" class="w-full px-4 py-3 rounded-xl border border-slate-300 text-sm bg-white" />
-                  </div>
-                  <div>
-                    <label class="block text-xs font-bold text-slate-700 mb-1">사번</label>
-                    <input id="signupId" type="text" placeholder="사번 입력 (로그인 아이디)" class="w-full px-4 py-3 rounded-xl border border-slate-300 text-sm bg-white" />
-                  </div>
-                  <div>
-                    <label class="block text-xs font-bold text-slate-700 mb-1">비밀번호</label>
-                    <input id="signupPw" type="password" placeholder="비밀번호 설정" class="w-full px-4 py-3 rounded-xl border border-slate-300 text-sm bg-white" />
-                  </div>
-                  <div>
-                    <label class="block text-xs font-bold text-slate-700 mb-1">소속 파트 (선택)</label>
-                    <input id="signupPart" type="text" placeholder="예: 1파트, 시설파트 등" class="w-full px-4 py-3 rounded-xl border border-slate-300 text-sm bg-white" />
-                  </div>
-                  <button type="button" onclick="doSignup()" class="w-full bg-blue-900 text-white font-bold py-3.5 rounded-xl text-sm shadow-sm mt-2">가입 완료</button>
-                </div>
-
-                <button type="button" onclick="switchAuthMode('login')" class="w-full mt-3 py-2.5 text-xs font-bold text-slate-600 bg-slate-100 rounded-xl">
-                  이미 계정이 있나요? 로그인으로 돌아가기
-                </button>
-              </div>
-            </div>`;
-          return;
-        }
-
-        root.innerHTML = `
-          <div class="min-h-screen flex flex-col justify-center px-5 py-8 bg-slate-50 max-w-md mx-auto">
-            <div class="bg-white p-6 rounded-3xl shadow-sm border border-slate-200">
-              <div class="w-12 h-12 bg-blue-900 text-white rounded-2xl flex items-center justify-center font-bold text-xl mb-4">소통</div>
-              <h1 class="text-xl font-bold text-slate-900">현장 소통 · 연차 신청</h1>
-              <p class="text-xs text-slate-500 mt-1 mb-6">가입한 사번과 비밀번호를 입력하세요.</p>
-
-              <div class="space-y-4">
-                <div>
-                  <label class="block text-xs font-bold text-slate-700 mb-1">사번</label>
-                  <input id="loginId" type="text" placeholder="사번 입력" class="w-full px-4 py-3 rounded-xl border border-slate-300 text-sm bg-white" />
-                </div>
-                <div>
-                  <label class="block text-xs font-bold text-slate-700 mb-1">비밀번호</label>
-                  <input id="loginPw" type="password" placeholder="비밀번호 입력" class="w-full px-4 py-3 rounded-xl border border-slate-300 text-sm bg-white" />
-                </div>
-                <button type="button" onclick="doLogin()" class="w-full bg-blue-900 text-white font-bold py-3.5 rounded-xl text-sm shadow-sm">로그인</button>
-              </div>
-
-              <div class="mt-5 pt-4 border-t border-slate-100 text-center">
-                <button type="button" onclick="switchAuthMode('signup')" class="w-full py-3 rounded-xl border border-blue-900 text-blue-900 font-bold text-xs">
-                  간편 가입하기 (이름 · 사번 · 비밀번호)
-                </button>
-              </div>
-            </div>
-          </div>`;
-        return;
-      }
-
-      const displayName = String(u.id) === "120150" ? "관리자" : u.name;
-      const roleLabel = u.title || ROLE_LABELS[u.role] || "일반 직원";
-      const isManager = ["leader", "assignee", "admin"].includes(u.role);
-      const isSuperAdmin = u.role === "admin";
-      const visiblePosts = getVisiblePosts();
-      const filteredPosts = state.filterCat === "전체"
-        ? visiblePosts
-        : visiblePosts.filter(function (p) { return p.category === state.filterCat; });
-      const selectedPost = visiblePosts.find(function (p) { return p.id === state.selectedPostId; });
-      const users = getUsers();
-
-      let html = `
-        <div class="max-w-md mx-auto min-h-screen bg-slate-50 pb-24 flex flex-col">
-          <header class="bg-blue-900 text-white px-5 pt-5 pb-4 sticky top-0 z-20 shadow-sm">
-            <div class="flex justify-between items-center">
-              <div>
-                <span class="text-[11px] bg-blue-800 px-2 py-0.5 rounded-full text-blue-100">${esc(u.part || "소속")} · ${esc(roleLabel)}</span>
-                <h1 class="text-lg font-bold mt-1">${esc(displayName)} (${esc(u.id)})</h1>
-              </div>
-              <button type="button" onclick="doLogout()" class="text-xs bg-blue-800 px-3 py-1.5 rounded-lg">로그아웃</button>
-            </div>
-          </header>`;
-
-      if (selectedPost) {
-        const postAuthorName = String(selectedPost.authorId) === "120150" ? "관리자" : selectedPost.authorName;
-        const statusColor =
-          selectedPost.status === "처리완료"
-            ? "bg-emerald-100 text-emerald-700"
-            : selectedPost.status === "검토중"
-            ? "bg-amber-100 text-amber-700"
-            : "bg-slate-200 text-slate-700";
-
-        html += `
-          <main class="p-4 space-y-4 flex-1">
-            <button type="button" onclick="openPost(null)" class="text-xs font-bold text-blue-900">← 목록으로 돌아가기</button>
-
-            <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
-              <div class="flex justify-between items-center">
-                <span class="text-xs font-bold px-2.5 py-1 rounded-lg bg-blue-50 text-blue-800">${esc(selectedPost.category)}</span>
-                <span class="text-xs font-bold px-2.5 py-1 rounded-full ${statusColor}">${esc(selectedPost.status)}</span>
-              </div>
-
-              ${isManager ? `
-                <div class="bg-indigo-50 border border-indigo-100 px-3 py-2 rounded-xl text-xs text-indigo-900 font-semibold">
-                  작성자 확인됨: ${esc(postAuthorName)} (사번 ${esc(selectedPost.authorId)} · ${esc(selectedPost.authorPart)})
-                </div>` : ""}
-
-              <h2 class="text-base font-bold text-slate-900">${esc(selectedPost.title)}</h2>
-              <p class="text-[11px] text-slate-400">접수일시: ${esc(selectedPost.dateStr)} · 담당자: ${esc(selectedPost.assignee)}</p>
-
-              ${selectedPost.leaveInfo ? `
-                <div class="bg-amber-50 border border-amber-200 p-3 rounded-xl text-xs text-amber-900 space-y-1">
-                  <p><strong>• 연차 구분:</strong> ${esc(selectedPost.leaveInfo.type)}</p>
-                  <p><strong>• 희망 사용일:</strong> ${esc(selectedPost.leaveInfo.date || "날짜미정")}</p>
-                  <p><strong>• 대직자:</strong> ${esc(selectedPost.leaveInfo.substitute)}</p>
-                </div>` : ""}
-
-              <div class="text-sm text-slate-700 whitespace-pre-line pt-2 border-t border-slate-100 leading-relaxed">${esc(selectedPost.content)}</div>
-            </div>
-
-            ${isManager ? `
-              <div class="bg-white p-4 rounded-2xl border border-blue-200 space-y-3">
-                <h3 class="text-xs font-bold text-blue-900">관리자 · 파트장 처리 패널</h3>
-                <div class="grid grid-cols-2 gap-2">
-                  <div>
-                    <label class="block text-[11px] text-slate-500 mb-1">진행 상태</label>
-                    <select onchange="updatePostField('${selectedPost.id}', 'status', this.value)" class="w-full text-xs border border-slate-200 rounded-lg p-2 bg-slate-50">
-                      <option value="접수대기" ${selectedPost.status === "접수대기" ? "selected" : ""}>접수대기</option>
-                      <option value="검토중" ${selectedPost.status === "검토중" ? "selected" : ""}>검토중</option>
-                      <option value="처리완료" ${selectedPost.status === "처리완료" ? "selected" : ""}>처리완료</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label class="block text-[11px] text-slate-500 mb-1">지정 담당자</label>
-                    <select onchange="updatePostField('${selectedPost.id}', 'assignee', this.value)" class="w-full text-xs border border-slate-200 rounded-lg p-2 bg-slate-50">
-                      ${ASSIGNEES.map(function (a) {
-                        return `<option value="${esc(a)}" ${selectedPost.assignee === a ? "selected" : ""}>${esc(a)}</option>`;
-                      }).join("")}
-                    </select>
-                  </div>
-                </div>
-                <div>
-                  <label class="block text-[11px] text-slate-500 mb-1">공식 답변 / 처리 결과</label>
-                  <textarea id="officialReplyInput" rows="3" placeholder="처리 결과나 연차 승인 여부를 입력하세요." class="w-full text-xs border border-slate-200 rounded-xl p-2.5">${esc(selectedPost.officialReply || "")}</textarea>
-                  <button type="button" onclick="saveOfficialReply('${selectedPost.id}')" class="mt-2 w-full bg-blue-900 text-white text-xs font-bold py-2.5 rounded-xl">공식 답변 저장</button>
-                </div>
-              </div>` : ""}
-
-            ${selectedPost.officialReply ? `
-              <div class="bg-emerald-50 border border-emerald-200 p-4 rounded-2xl space-y-1">
-                <span class="text-xs font-bold text-emerald-800">관리자 공식 답변</span>
-                <p class="text-sm text-emerald-950 whitespace-pre-line">${esc(selectedPost.officialReply)}</p>
-              </div>` : ""}
-
-            <div class="bg-white p-4 rounded-2xl border border-slate-200 space-y-3">
-              <h3 class="text-xs font-bold text-slate-800">댓글 (${(selectedPost.comments || []).length})</h3>
-              <div class="space-y-2">
-                ${(selectedPost.comments || []).map(function (c) {
-                  return `
-                    <div class="bg-slate-50 p-3 rounded-xl text-xs">
-                      <div class="flex justify-between font-bold text-slate-700 mb-1">
-                        <span>${esc(c.author)}</span>
-                        <span class="text-[10px] text-slate-400 font-normal">${esc(c.time)}</span>
-                      </div>
-                      <p class="text-slate-600">${esc(c.text)}</p>
-                    </div>`;
-                }).join("") || `<p class="text-xs text-slate-400">등록된 댓글이 없습니다.</p>`}
-              </div>
-              <div class="flex gap-2 pt-2">
-                <input id="commentInput" type="text" placeholder="댓글을 입력하세요..." class="flex-1 text-xs border border-slate-200 rounded-xl px-3 py-2.5" />
-                <button type="button" onclick="doAddComment('${selectedPost.id}')" class="bg-slate-800 text-white text-xs font-bold px-4 rounded-xl">등록</button>
-              </div>
-            </div>
-          </main>`;
-      } else if (state.tab === "write") {
-        html += `
-          <main class="p-4 flex-1">
-            <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
-              <h2 class="text-base font-bold text-slate-900 mb-1">새 글 및 연차 신청</h2>
-              <p class="text-xs text-slate-500 mb-4">작성자 정보(${esc(displayName)} · ${esc(u.id)})는 파트장 및 관리자에게 확인됩니다.</p>
-
-              <div class="space-y-4">
-                <div>
-                  <label class="block text-xs font-bold text-slate-700 mb-1">구분 선택</label>
-                  <select id="postCategory" onchange="toggleLeaveBox(this.value)" class="w-full text-sm border border-slate-200 rounded-xl p-3 bg-slate-50 font-semibold">
-                    <option value="애로사항">애로사항</option>
-                    <option value="업무 개선 건의">업무 개선 건의</option>
-                    <option value="연차 신청">연차 신청</option>
-                    <option value="고충 및 불편사항">고충 및 불편사항</option>
-                  </select>
-                </div>
-
-                <div id="leaveFields" class="hidden bg-amber-50 p-3.5 rounded-xl border border-amber-200 space-y-3">
-                  <p class="text-xs font-bold text-amber-900">연차 신청 상세 정보</p>
-                  <div class="grid grid-cols-2 gap-2">
-                    <div>
-                      <label class="block text-[11px] font-bold text-amber-800 mb-1">연차 종류</label>
-                      <select id="leaveType" class="w-full text-xs border border-amber-200 rounded-lg p-2 bg-white">
-                        <option value="연차 (종일)">연차 (종일)</option>
-                        <option value="오전 반차">오전 반차</option>
-                        <option value="오후 반차">오후 반차</option>
-                        <option value="경조사·병가">경조사·병가</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label class="block text-[11px] font-bold text-amber-800 mb-1">희망 사용일</label>
-                      <input id="leaveDate" type="date" class="w-full text-xs border border-amber-200 rounded-lg p-2 bg-white" />
-                    </div>
-                  </div>
-                  <div>
-                    <label class="block text-[11px] font-bold text-amber-800 mb-1">대직자</label>
-                    <input id="leaveSub" type="text" placeholder="대체 근무자 이름 (없으면 비워두세요)" class="w-full text-xs border border-amber-200 rounded-lg p-2 bg-white" />
-                  </div>
-                </div>
-
-                <div>
-                  <label class="block text-xs font-bold text-slate-700 mb-1">제목</label>
-                  <input id="postTitle" type="text" placeholder="제목을 입력하세요" class="w-full text-sm border border-slate-200 rounded-xl p-3" />
-                </div>
-
-                <div>
-                  <label class="block text-xs font-bold text-slate-700 mb-1">상세 내용</label>
-                  <textarea id="postContent" rows="5" placeholder="구체적인 내용이나 사유를 작성해 주세요." class="w-full text-sm border border-slate-200 rounded-xl p-3"></textarea>
-                </div>
-
-                <button type="button" onclick="doCreatePost()" class="w-full bg-blue-900 text-white font-bold py-3.5 rounded-xl text-sm shadow-sm">접수 등록하기</button>
-              </div>
-            </div>
-          </main>`;
-      } else if (state.tab === "users" && isSuperAdmin) {
-        html += `
-          <main class="p-4 space-y-3 flex-1">
-            <div class="bg-white p-4 rounded-2xl border border-slate-200">
-              <h2 class="text-sm font-bold text-slate-900">가입 인원 및 권한 관리 (${users.length}명)</h2>
-              <p class="text-xs text-slate-500 mt-0.5">가입한 직원의 파트 및 열람 권한을 바로 지정할 수 있습니다.</p>
-            </div>
-
-            <div class="space-y-2.5">
-              ${users.map(function (mem) {
-                const memDisplayName = String(mem.id) === "120150" ? "관리자" : mem.name;
-                return `
-                  <div class="bg-white p-4 rounded-2xl border border-slate-200 space-y-2.5">
-                    <div class="flex justify-between items-center">
-                      <div>
-                        <span class="text-sm font-bold text-slate-900">${esc(memDisplayName)}</span>
-                        <span class="text-xs text-slate-500 ml-1">(${esc(mem.id)})</span>
-                      </div>
-                      <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-900">${esc(mem.title || ROLE_LABELS[mem.role] || "일반 직원")}</span>
-                    </div>
-                    <div class="grid grid-cols-2 gap-2">
-                      <div>
-                        <label class="block text-[10px] text-slate-400 mb-0.5">소속 파트</label>
-                        <input type="text" value="${esc(mem.part || "")}" onchange="changeUserPart('${esc(mem.id)}', this.value)" class="w-full text-xs border border-slate-200 rounded-lg px-2.5 py-1.5" />
-                      </div>
-                      <div>
-                        <label class="block text-[10px] text-slate-400 mb-0.5">권한 등급</label>
-                        <select onchange="changeUserRole('${esc(mem.id)}', this.value)" class="w-full text-xs border border-slate-200 rounded-lg px-2 py-1.5 bg-slate-50">
-                          <option value="user" ${mem.role === "user" ? "selected" : ""}>일반 직원</option>
-                          <option value="leader" ${mem.role === "leader" ? "selected" : ""}>파트장</option>
-                          <option value="assignee" ${mem.role === "assignee" ? "selected" : ""}>지정 관리자</option>
-                          <option value="admin" ${mem.role === "admin" ? "selected" : ""}>전체 관리자</option>
-                        </select>
-                      </div>
-                    </div>
-                  </div>`;
-              }).join("")}
-            </div>
-          </main>`;
-      } else {
-        const cats = ["전체", "애로사항", "업무 개선 건의", "연차 신청", "고충 및 불편사항"];
-        html += `
-          <main class="p-4 space-y-3 flex-1">
-            <div class="flex gap-1.5 overflow-x-auto pb-1">
-              ${cats.map(function (c) {
-                return `<button type="button" onclick="setFilterCat('${c}')" class="px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap ${state.filterCat === c ? "bg-blue-900 text-white" : "bg-white text-slate-600 border border-slate-200"}">${c}</button>`;
-              }).join("")}
-            </div>
-
-            <div class="text-[11px] text-slate-500 px-1 flex justify-between">
-              <span>열람 가능 문서: <strong>${filteredPosts.length}건</strong></span>
-              <span>${u.role === "user" ? "본인 작성글만 표시됨" : "권한 범위 내 작성자 표시됨"}</span>
-            </div>
-
-            <div class="space-y-2.5">
-              ${filteredPosts.map(function (p) {
-                const postAuthorName = String(p.authorId) === "120150" ? "관리자" : p.authorName;
-                const badge =
-                  p.status === "처리완료"
-                    ? "bg-emerald-100 text-emerald-700"
-                    : p.status === "검토중"
-                    ? "bg-amber-100 text-amber-700"
-                    : "bg-slate-200 text-slate-700";
-
-                return `
-                  <div onclick="openPost('${p.id}')" class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm cursor-pointer space-y-2">
-                    <div class="flex justify-between items-center">
-                      <span class="text-[11px] font-bold text-blue-800 bg-blue-50 px-2 py-0.5 rounded-md">${esc(p.category)}</span>
-                      <span class="text-[11px] font-bold px-2 py-0.5 rounded-full ${badge}">${esc(p.status)}</span>
-                    </div>
-                    <h3 class="text-sm font-bold text-slate-900 line-clamp-1">${esc(p.title)}</h3>
-                    ${p.leaveInfo ? `<p class="text-xs text-amber-800 font-medium">연차: ${esc(p.leaveInfo.type)} (${esc(p.leaveInfo.date || "날짜미정")})</p>` : ""}
-                    <div class="flex justify-between items-center text-[11px] text-slate-400 pt-1 border-t border-slate-100">
-                      <span>${isManager ? `작성자: <strong class="text-slate-600">${esc(postAuthorName)}(${esc(p.authorPart)})</strong>` : "비공개 접수"}</span>
-                      <span>${esc(p.dateStr)}</span>
-                    </div>
-                  </div>`;
-              }).join("") || `
-                <div class="text-center py-12 bg-white rounded-2xl border border-slate-200 text-xs text-slate-400">
-                  등록된 내역이 없습니다.
-                </div>`}
-            </div>
-          </main>`;
-      }
-
-      html += `
-        <nav class="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white border-t border-slate-200 ${isSuperAdmin ? "grid-cols-3" : "grid-cols-2"} grid py-2.5 px-3 z-20">
-          <button type="button" onclick="setTab('list')" class="flex flex-col items-center text-xs font-bold ${state.tab === "list" ? "text-blue-900" : "text-slate-400"}">
-            <span>접수 목록</span>
-          </button>
-          <button type="button" onclick="setTab('write')" class="flex flex-col items-center text-xs font-bold ${state.tab === "write" ? "text-blue-900" : "text-slate-400"}">
-            <span>글쓰기 · 연차</span>
-          </button>
-          ${isSuperAdmin ? `
-            <button type="button" onclick="setTab('users')" class="flex flex-col items-center text-xs font-bold ${state.tab === "users" ? "text-blue-900" : "text-slate-400"}">
-              <span>인원 · 권한</span>
-            </button>` : ""}
-        </nav>
-      </div>`;
-
-      root.innerHTML = html;
-    }
-
-    renderApp();
-    syncFromCloud();
-
-    if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("./sw.js").catch(function () {});
-    }
-  </script>
+    var patch = {};
+    Object.keys(p).forEach(function (k) {
+      if (k === "comments" || k === "authorUid") return;
+      if (JSON.stringify(p[k]) !== JSON.stringify(o[k])) patch[k] = p[k] === undefined ? null : p[k];
+    });
+    if (Object.keys(patch).length) dbw("PATCH", "posts/" + p.id, patch);
+    (p.comments || []).slice((o.comments || []).length).forEach(function (c, i) {
+      dbw("PUT", "posts/" + p.id + "/comments/" + String(Date.now() + i).padStart(15, "0"), Object.assign({}, c, { authorUid: tok.uid }));
+    });
+  });
+  Object.keys(old).forEach(function (id) { if (!ids[id]) dbw("DELETE", "posts/" + id); });
+  POSTS = list;
+}
+function saveUsers(list) {
+  var ids = {};
+  list.forEach(function (u) {
+    ids[u.uid] = true;
+    var o = USERS.find(function (x) { return x.uid === u.uid; });
+    if (!o) return;
+    var patch = {};
+    ["role", "title", "part"].forEach(function (k) { if (u[k] !== o[k]) patch[k] = u[k]; });
+    if (Object.keys(patch).length) dbw("PATCH", "users/" + u.uid, patch);
+  });
+  USERS.forEach(function (o) { if (!ids[o.uid]) dbw("DELETE", "users/" + o.uid); });
+  USERS = list;
+}
+
+// ---------- 유틸 ----------
+function esc(s) { return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
+function stamp(suffix) {
+  var d = new Date(), p = function (n) { return String(n).padStart(2, "0"); };
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes()) + (suffix || "");
+}
+function badge(s) { return s === "처리완료" ? "bg-emerald-100 text-emerald-700" : s === "검토중" ? "bg-amber-100 text-amber-700" : "bg-slate-200 text-slate-700"; }
+function opts(arr, sel) { return arr.map(function (a) { return '<option value="' + esc(a) + '"' + (a === sel ? " selected" : "") + ">" + esc(a) + "</option>"; }).join(""); }
+function field(label, id, type, ph) { return '<div><label class="' + LBL + '">' + label + '</label><input id="' + id + '" type="' + type + '" placeholder="' + ph + '" class="' + INP + '" /></div>'; }
+
+// ---------- 로그인/가입 ----------
+window.switchAuthMode = function (m) { state.authMode = m; renderApp(); };
+window.doLogin = async function () {
+  if (!FIREBASE_DB_URL || !FIREBASE_API_KEY) { alert("index.html에 FIREBASE_DB_URL / FIREBASE_API_KEY를 먼저 입력해 주세요."); return; }
+  var i = document.getElementById("loginId"), p = document.getElementById("loginPw");
+  var id = (i ? i.value : "").trim().toLowerCase(), pw = (p ? p.value : "").trim();
+  if (!id || !pw) { alert("사번과 비밀번호를 입력해 주세요."); return; }
+  try { saveTok(await authCall("signInWithPassword", { email: idToEmail(id), password: pw, returnSecureToken: true })); }
+  catch (e) { alert("사번 또는 비밀번호가 일치하지 않습니다."); return; }
+  try { await startSession(); } catch (e) { clearTok(); alert("접속 오류입니다. 다시 시도해 주세요."); }
+};
+window.doSignup = async function () {
+  if (!FIREBASE_DB_URL || !FIREBASE_API_KEY) { alert("index.html에 FIREBASE_DB_URL / FIREBASE_API_KEY를 먼저 입력해 주세요."); return; }
+  function v(x) { var e = document.getElementById(x); return e ? e.value.trim() : ""; }
+  var name = v("signupName"), id = v("signupId").toLowerCase(), pw = v("signupPw"), part = v("signupPart") || "현장";
+  if (!name || !id || !pw) { alert("이름, 사번, 비밀번호를 모두 입력해 주세요."); return; }
+  if (!/^[a-z0-9]+$/.test(id)) { alert("사번은 영문·숫자만 사용할 수 있습니다."); return; }
+  if (pw.length < 6) { alert("비밀번호는 6자 이상이어야 합니다."); return; }
+  var code = (prompt("공지받은 가입 코드를 입력하세요.") || "").trim();
+  if (!code) return;
+  var body = { email: idToEmail(id), password: pw, returnSecureToken: true };
+  try { saveTok(await authCall("signUp", body)); }
+  catch (e) {
+    try { saveTok(await authCall("signInWithPassword", body)); }
+    catch (e2) { alert("이미 가입된 사번이거나 비밀번호가 다릅니다. 로그인해 주세요."); return; }
+  }
+  try { await db("PUT", "users/" + tok.uid, { id: id, name: name, part: part, role: "user", title: "일반 직원", code: code, createdAt: Date.now() }); }
+  catch (e) { clearTok(); alert("가입 코드가 틀렸거나 이미 가입된 사번입니다."); return; }
+  clearTok();
+  alert("가입이 완료되었습니다! 로그인해 주세요.");
+  state.authMode = "login"; renderApp();
+  setTimeout(function () { var el = document.getElementById("loginId"); if (el) el.value = id; }, 30);
+};
+window.doLogout = function () {
+  stopStreams(); clearTok(); USERS = []; POSTS = [];
+  state.currentUser = null; state.selectedPostId = null; state.editingPostId = null; state.tab = "list";
+  renderApp();
+};
+
+// ---------- 관리자: 인원 관리 ----------
+window.changeUserRole = function (id, role) {
+  if (String(id) === String(state.currentUser.id) && role !== "admin") { alert("본인의 관리자 권한은 낮출 수 없습니다."); renderApp(); return; }
+  saveUsers(USERS.map(function (m) { return String(m.id) !== String(id) ? m : Object.assign({}, m, { role: role, title: ROLE_LABELS[role] }); }));
+  renderApp();
+};
+window.changeUserPart = function (id, part) {
+  var val = (part || "").trim() || "현장";
+  saveUsers(USERS.map(function (m) { return String(m.id) !== String(id) ? m : Object.assign({}, m, { part: val }); }));
+  renderApp();
+};
+window.deleteUserAccount = function (id) {
+  if (String(id) === String(state.currentUser.id)) { alert("본인 계정은 삭제할 수 없습니다."); return; }
+  if (!confirm(id + " 계정 정보를 삭제하시겠습니까?\n(로그인 계정 자체는 Firebase 콘솔에서 삭제)")) return;
+  saveUsers(USERS.filter(function (m) { return String(m.id) !== String(id); }));
+  renderApp();
+};
+
+// ---------- 글/댓글 ----------
+function readForm() {
+  function g(i) { var e = document.getElementById(i); return e ? e.value.trim() : ""; }
+  var cat = g("fCat"), t = g("fTitle"), c = g("fContent");
+  if (!t) { alert("제목을 입력해 주세요."); return null; }
+  if (!c) { alert("상세 내용을 입력해 주세요."); return null; }
+  return { category: cat, title: t, content: c,
+    leaveInfo: cat === "연차 신청" ? { type: g("fLvType"), date: g("fLvDate"), substitute: g("fLvSub") || "미정" } : null };
+}
+window.doCreatePost = function () {
+  var u = state.currentUser, f = readForm();
+  if (!u || !f) return;
+  var p = Object.assign({
+    id: "post_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
+    authorId: String(u.id), authorName: u.name, authorPart: u.part || "현장",
+    status: "접수대기", assignee: "미지정", comments: [], createdAt: Date.now(), dateStr: stamp()
+  }, f);
+  savePosts([p].concat(POSTS));
+  state.tab = "list"; renderApp();
+};
+window.startEditPost = function (id) { state.editingPostId = id; renderApp(); };
+window.cancelEditPost = function () { state.editingPostId = null; renderApp(); };
+window.saveEditedPost = function (id) {
+  var f = readForm();
+  if (!f) return;
+  savePosts(POSTS.map(function (p) { return p.id !== id ? p : Object.assign({}, p, f, { dateStr: stamp(" (수정됨)") }); }));
+  state.editingPostId = null; renderApp(); alert("글이 수정되었습니다.");
+};
+window.deletePostItem = function (id) {
+  if (!confirm("이 게시글을 완전히 삭제하시겠습니까?")) return;
+  savePosts(POSTS.filter(function (p) { return p.id !== id; }));
+  state.selectedPostId = null; state.editingPostId = null; renderApp(); alert("삭제되었습니다.");
+};
+window.updatePostField = function (id, field, value) {
+  savePosts(POSTS.map(function (p) { if (p.id !== id) return p; var c = Object.assign({}, p); c[field] = value; return c; }));
+  renderApp();
+};
+window.saveOfficialReply = function (id) {
+  var el = document.getElementById("officialReplyInput"), val = (el ? el.value : "").trim();
+  savePosts(POSTS.map(function (p) { return p.id !== id ? p : Object.assign({}, p, { officialReply: val, status: val ? "처리완료" : "검토중" }); }));
+  renderApp(); alert("공식 답변이 저장되었습니다.");
+};
+window.doAddComment = function (id) {
+  var el = document.getElementById("commentInput"), text = (el ? el.value : "").trim();
+  if (!text) return;
+  var u = state.currentUser, d = new Date(), p2 = function (n) { return String(n).padStart(2, "0"); };
+  var c = { author: u.name + " (" + (u.title || ROLE_LABELS[u.role]) + ")", text: text, time: (d.getMonth() + 1) + "/" + d.getDate() + " " + p2(d.getHours()) + ":" + p2(d.getMinutes()) };
+  savePosts(POSTS.map(function (p) { return p.id !== id ? p : Object.assign({}, p, { comments: (p.comments || []).concat([c]) }); }));
+  renderApp();
+};
+window.setTab = function (t) { state.tab = t; state.selectedPostId = null; state.editingPostId = null; renderApp(); };
+window.setFilterCat = function (c) { state.filterCat = c; renderApp(); };
+window.openPost = function (id) { state.selectedPostId = id; state.editingPostId = null; renderApp(); };
+
+function visiblePosts() {
+  var u = state.currentUser;
+  return POSTS.filter(function (p) {
+    if (u.role === "admin" || u.role === "assignee") return true;
+    if (u.role === "leader") return p.authorPart === u.part || String(p.authorId) === String(u.id);
+    return String(p.authorId) === String(u.id);
+  });
+}
+
+// ---------- 화면 ----------
+function authHtml() {
+  var su = state.authMode === "signup";
+  var warn = (!FIREBASE_DB_URL || !FIREBASE_API_KEY) ? '<p class="text-xs text-red-600 bg-red-50 p-2 rounded-lg">설정 필요: index.html 위쪽의 FIREBASE_DB_URL / FIREBASE_API_KEY를 입력하세요.</p>' : "";
+  return '<div class="min-h-screen flex flex-col justify-center px-5 py-8 bg-slate-50 max-w-md mx-auto"><div class="' + CARD + ' p-6 space-y-3.5">'
+    + '<div class="w-12 h-12 bg-blue-900 text-white rounded-2xl flex items-center justify-center font-bold">' + (su ? "가입" : "소통") + "</div>"
+    + '<h1 class="text-xl font-bold">' + (su ? "간편 가입하기" : "현장 소통 · 연차 신청") + "</h1>" + warn
+    + (su ? field("이름", "signupName", "text", "이름 입력") + field("사번", "signupId", "text", "사번 (영문·숫자)") + field("비밀번호 (6자 이상)", "signupPw", "password", "비밀번호 설정") + field("소속 파트 (선택)", "signupPart", "text", "예: 1파트, 시설파트")
+          + '<button type="button" onclick="doSignup()" class="' + BTN + '">가입 완료 (가입 코드 필요)</button>'
+        : field("사번", "loginId", "text", "사번 입력") + field("비밀번호", "loginPw", "password", "비밀번호 입력")
+          + '<button type="button" onclick="doLogin()" class="' + BTN + '">로그인</button>')
+    + '<button type="button" onclick="switchAuthMode(\'' + (su ? "login" : "signup") + '\')" class="w-full py-3 rounded-xl border border-blue-900 text-blue-900 font-bold text-xs">'
+    + (su ? "이미 계정이 있나요? 로그인으로 돌아가기" : "간편 가입하기 (이름 · 사번 · 비밀번호)") + "</button></div></div>";
+}
+
+function formHtml(p) {
+  p = p || { category: CATS[0] };
+  var lv = p.leaveInfo || {}, amber = "w-full text-xs border border-amber-200 rounded-lg p-2 bg-white", al = "block text-[11px] font-bold text-amber-800 mb-1";
+  return `<div class="space-y-3.5">
+    <div><label class="${LBL}">구분</label><select id="fCat" onchange="document.getElementById('leaveBox').classList.toggle('hidden',this.value!=='연차 신청')" class="${INP} font-semibold">${opts(CATS, p.category)}</select></div>
+    <div id="leaveBox" class="${p.category === "연차 신청" ? "" : "hidden"} bg-amber-50 p-3 rounded-xl border border-amber-200 space-y-2.5">
+      <div class="grid grid-cols-2 gap-2">
+        <div><label class="${al}">연차 종류</label><select id="fLvType" class="${amber}">${opts(LEAVE_TYPES, lv.type)}</select></div>
+        <div><label class="${al}">희망 사용일</label><input id="fLvDate" type="date" value="${esc(lv.date || "")}" class="${amber}" /></div>
+      </div>
+      <div><label class="${al}">대직자</label><input id="fLvSub" type="text" value="${esc(lv.substitute || "")}" placeholder="대체 근무자 이름 (없으면 비워두세요)" class="${amber}" /></div>
+    </div>
+    <div><label class="${LBL}">제목</label><input id="fTitle" type="text" value="${esc(p.title || "")}" placeholder="제목을 입력하세요" class="${INP}" /></div>
+    <div><label class="${LBL}">상세 내용</label><textarea id="fContent" rows="5" placeholder="구체적인 내용이나 사유를 작성해 주세요." class="${INP}">${esc(p.content || "")}</textarea></div>
+  </div>`;
+}
+
+function detailHtml(u, p, isMgr) {
+  var isAuthor = String(p.authorId) === String(u.id), editing = state.editingPostId === p.id, lv = p.leaveInfo, cm = p.comments || [];
+  var h = `<main class="p-4 space-y-4 flex-1"><div class="flex justify-between items-center">
+    <button type="button" onclick="openPost(null)" class="text-xs font-bold text-blue-900">← 목록으로 돌아가기</button><div class="flex gap-1.5">
+    ${isAuthor && !editing ? `<button type="button" onclick="startEditPost('${p.id}')" class="text-xs font-bold px-3 py-1.5 rounded-lg bg-slate-200">수정</button>` : ""}
+    ${isAuthor || isMgr ? `<button type="button" onclick="deletePostItem('${p.id}')" class="text-xs font-bold px-3 py-1.5 rounded-lg bg-red-100 text-red-700">삭제</button>` : ""}
+    </div></div>`;
+  if (editing) {
+    h += `<div class="${CARD} border-blue-300 space-y-3"><h2 class="text-sm font-bold text-blue-900">게시글 수정</h2>${formHtml(p)}
+      <div class="grid grid-cols-2 gap-2"><button type="button" onclick="cancelEditPost()" class="py-2.5 rounded-xl bg-slate-100 text-xs font-bold">취소</button>
+      <button type="button" onclick="saveEditedPost('${p.id}')" class="py-2.5 rounded-xl bg-blue-900 text-white text-xs font-bold">수정 저장</button></div></div>`;
+  } else {
+    h += `<div class="${CARD} space-y-3">
+      <div class="flex justify-between items-center"><span class="text-xs font-bold px-2.5 py-1 rounded-lg bg-blue-50 text-blue-800">${esc(p.category)}</span>
+      <span class="text-xs font-bold px-2.5 py-1 rounded-full ${badge(p.status)}">${esc(p.status)}</span></div>
+      ${isMgr ? `<div class="bg-indigo-50 border border-indigo-100 px-3 py-2 rounded-xl text-xs text-indigo-900 font-semibold">작성자 확인됨: ${esc(p.authorName)} (사번 ${esc(p.authorId)} · ${esc(p.authorPart)})</div>` : ""}
+      <h2 class="text-base font-bold">${esc(p.title)}</h2>
+      <p class="text-[11px] text-slate-400">접수일시: ${esc(p.dateStr)} · 담당자: ${esc(p.assignee)}</p>
+      ${lv ? `<div class="bg-amber-50 border border-amber-200 p-3 rounded-xl text-xs text-amber-900 space-y-1"><p><strong>• 연차 구분:</strong> ${esc(lv.type)}</p><p><strong>• 희망 사용일:</strong> ${esc(lv.date || "날짜미정")}</p><p><strong>• 대직자:</strong> ${esc(lv.substitute)}</p></div>` : ""}
+      <div class="text-sm text-slate-700 whitespace-pre-line pt-2 border-t border-slate-100 leading-relaxed">${esc(p.content)}</div></div>`;
+  }
+  if (isMgr) {
+    h += `<div class="${CARD} border-blue-200 space-y-3"><h3 class="text-xs font-bold text-blue-900">관리자 · 파트장 처리 패널</h3>
+      <div class="grid grid-cols-2 gap-2">
+        <div><label class="block text-[11px] text-slate-500 mb-1">진행 상태</label><select onchange="updatePostField('${p.id}','status',this.value)" class="w-full text-xs border border-slate-200 rounded-lg p-2 bg-slate-50">${opts(["접수대기", "검토중", "처리완료"], p.status)}</select></div>
+        <div><label class="block text-[11px] text-slate-500 mb-1">지정 담당자</label><select onchange="updatePostField('${p.id}','assignee',this.value)" class="w-full text-xs border border-slate-200 rounded-lg p-2 bg-slate-50">${opts(ASSIGNEES, p.assignee)}</select></div>
+      </div>
+      <div><label class="block text-[11px] text-slate-500 mb-1">공식 답변 / 처리 결과</label>
+      <textarea id="officialReplyInput" rows="3" placeholder="처리 결과나 연차 승인 여부를 입력하세요." class="w-full text-xs border border-slate-200 rounded-xl p-2.5">${esc(p.officialReply || "")}</textarea>
+      <button type="button" onclick="saveOfficialReply('${p.id}')" class="mt-2 ${BTN}">공식 답변 저장</button></div></div>`;
+  }
+  if (p.officialReply) h += `<div class="bg-emerald-50 border border-emerald-200 p-4 rounded-2xl space-y-1"><span class="text-xs font-bold text-emerald-800">관리자 공식 답변</span><p class="text-sm text-emerald-950 whitespace-pre-line">${esc(p.officialReply)}</p></div>`;
+  h += `<div class="${CARD} space-y-3"><h3 class="text-xs font-bold">댓글 (${cm.length})</h3><div class="space-y-2">
+    ${cm.map(function (c) { return `<div class="bg-slate-50 p-3 rounded-xl text-xs"><div class="flex justify-between font-bold text-slate-700 mb-1"><span>${esc(c.author)}</span><span class="text-[10px] text-slate-400 font-normal">${esc(c.time)}</span></div><p class="text-slate-600">${esc(c.text)}</p></div>`; }).join("") || '<p class="text-xs text-slate-400">등록된 댓글이 없습니다.</p>'}
+    </div><div class="flex gap-2 pt-2"><input id="commentInput" type="text" placeholder="댓글을 입력하세요..." class="flex-1 text-xs border border-slate-200 rounded-xl px-3 py-2.5" />
+    <button type="button" onclick="doAddComment('${p.id}')" class="bg-slate-800 text-white text-xs font-bold px-4 rounded-xl">등록</button></div></div></main>`;
+  return h;
+}
+
+function listHtml(u, posts, isMgr) {
+  var cats = ["전체"].concat(CATS);
+  var list = state.filterCat === "전체" ? posts : posts.filter(function (p) { return p.category === state.filterCat; });
+  return `<main class="p-4 space-y-3 flex-1"><div class="flex gap-1.5 overflow-x-auto pb-1">
+    ${cats.map(function (c) { return `<button type="button" onclick="setFilterCat('${c}')" class="px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap ${state.filterCat === c ? "bg-blue-900 text-white" : "bg-white text-slate-600 border border-slate-200"}">${c}</button>`; }).join("")}</div>
+    <div class="text-[11px] text-slate-500 px-1 flex justify-between"><span>열람 가능 문서: <strong>${list.length}건</strong></span><span>${u.role === "user" ? "본인 작성글만 표시됨" : "권한 범위 내 작성자 표시됨"}</span></div>
+    <div class="space-y-2.5">${list.map(function (p) {
+      return `<div onclick="openPost('${p.id}')" class="${CARD} cursor-pointer space-y-2">
+        <div class="flex justify-between items-center"><span class="text-[11px] font-bold text-blue-800 bg-blue-50 px-2 py-0.5 rounded-md">${esc(p.category)}</span><span class="text-[11px] font-bold px-2 py-0.5 rounded-full ${badge(p.status)}">${esc(p.status)}</span></div>
+        <h3 class="text-sm font-bold line-clamp-1">${esc(p.title)}</h3>
+        ${p.leaveInfo ? `<p class="text-xs text-amber-800 font-medium">연차: ${esc(p.leaveInfo.type)} (${esc(p.leaveInfo.date || "날짜미정")})</p>` : ""}
+        <div class="flex justify-between items-center text-[11px] text-slate-400 pt-1 border-t border-slate-100"><span>${isMgr ? `작성자: <strong class="text-slate-600">${esc(p.authorName)}(${esc(p.authorPart)})</strong>` : "비공개 접수"}</span><span>${esc(p.dateStr)}</span></div></div>`;
+    }).join("") || '<div class="text-center py-12 bg-white rounded-2xl border border-slate-200 text-xs text-slate-400">등록된 내역이 없습니다.</div>'}</div></main>`;
+}
+
+function usersHtml() {
+  return `<main class="p-4 space-y-3 flex-1"><div class="${CARD}"><h2 class="text-sm font-bold">가입 인원 및 권한 관리 (${USERS.length}명)</h2>
+    <p class="text-xs text-slate-500 mt-0.5">파트·권한을 지정할 수 있습니다. 변경 후 해당 직원은 다시 로그인해야 적용됩니다.</p></div>
+    ${USERS.map(function (m) {
+      return `<div class="${CARD} space-y-2.5"><div class="flex justify-between items-center"><div><span class="text-sm font-bold">${esc(m.name)}</span><span class="text-xs text-slate-500 ml-1">(${esc(m.id)})</span></div>
+        <div class="flex items-center gap-1.5"><span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-900">${esc(m.title || ROLE_LABELS[m.role])}</span>
+        <button type="button" onclick="deleteUserAccount('${esc(m.id)}')" class="text-[11px] font-bold px-2 py-0.5 rounded bg-red-50 text-red-600">삭제</button></div></div>
+        <div class="grid grid-cols-2 gap-2">
+          <div><label class="block text-[10px] text-slate-400 mb-0.5">소속 파트</label><input type="text" value="${esc(m.part || "")}" onchange="changeUserPart('${esc(m.id)}',this.value)" class="w-full text-xs border border-slate-200 rounded-lg px-2.5 py-1.5" /></div>
+          <div><label class="block text-[10px] text-slate-400 mb-0.5">권한 등급</label><select onchange="changeUserRole('${esc(m.id)}',this.value)" class="w-full text-xs border border-slate-200 rounded-lg px-2 py-1.5 bg-slate-50">
+          ${Object.keys(ROLE_LABELS).map(function (r) { return `<option value="${r}" ${m.role === r ? "selected" : ""}>${ROLE_LABELS[r]}</option>`; }).join("")}</select></div>
+        </div></div>`;
+    }).join("")}</main>`;
+}
+
+function renderApp() {
+  var root = document.getElementById("app"), u = state.currentUser;
+  if (!u) { root.innerHTML = booting ? '<div class="min-h-screen flex items-center justify-center text-sm text-slate-500">불러오는 중...</div>' : authHtml(); return; }
+  var isMgr = u.role !== "user", isAdmin = u.role === "admin";
+  var posts = visiblePosts(), sel = posts.find(function (p) { return p.id === state.selectedPostId; });
+  var h = `<div class="max-w-md mx-auto min-h-screen bg-slate-50 pb-24 flex flex-col">
+    <header class="bg-blue-900 text-white px-5 pt-5 pb-4 sticky top-0 z-20 shadow-sm"><div class="flex justify-between items-center"><div>
+    <span class="text-[11px] bg-blue-800 px-2 py-0.5 rounded-full text-blue-100">${esc(u.part || "소속")} · ${esc(u.title || ROLE_LABELS[u.role])}</span>
+    <h1 class="text-lg font-bold mt-1">${esc(u.name)} (${esc(u.id)})</h1></div>
+    <button type="button" onclick="doLogout()" class="text-xs bg-blue-800 px-3 py-1.5 rounded-lg">로그아웃</button></div></header>`;
+  if (sel) h += detailHtml(u, sel, isMgr);
+  else if (state.tab === "write") h += `<main class="p-4 flex-1"><div class="${CARD} p-5"><h2 class="text-base font-bold mb-1">새 글 및 연차 신청</h2>
+    <p class="text-xs text-slate-500 mb-4">작성자 정보(${esc(u.name)} · ${esc(u.id)})는 파트장 및 관리자에게 확인됩니다.</p>${formHtml()}
+    <button type="button" onclick="doCreatePost()" class="${BTN} mt-4">접수 등록하기</button></div></main>`;
+  else if (state.tab === "users" && isAdmin) h += usersHtml();
+  else h += listHtml(u, posts, isMgr);
+  var on = function (t) { return state.tab === t ? "text-blue-900" : "text-slate-400"; };
+  h += `<nav class="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white border-t border-slate-200 grid ${isAdmin ? "grid-cols-3" : "grid-cols-2"} py-2.5 px-3 z-20">
+    <button type="button" onclick="setTab('list')" class="text-xs font-bold ${on("list")}">접수 목록</button>
+    <button type="button" onclick="setTab('write')" class="text-xs font-bold ${on("write")}">글쓰기 · 연차</button>
+    ${isAdmin ? `<button type="button" onclick="setTab('users')" class="text-xs font-bold ${on("users")}">인원 · 권한</button>` : ""}</nav></div>`;
+  root.innerHTML = h;
+}
+
+renderApp();
+if (tok) startSession().catch(function () { booting = false; clearTok(); renderApp(); });
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(function () {});
+</script>
 </body>
 </html>
