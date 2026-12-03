@@ -1,0 +1,15 @@
+{
+  "name": "현장 소통·연차 신청 시스템",
+  "short_name": "소통·연차함",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#1e3a8a",
+  "icons": [
+    {
+      "src": "https://cdn-icons-png.flaticon.com/512/942/942748.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
