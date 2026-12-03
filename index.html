@@ -199,6 +199,15 @@ function opts(arr, sel) { return arr.map(function (a) { return '<option value="'
 function field(label, id, type, ph) { return '<div><label class="' + LBL + '">' + label + '</label><input id="' + id + '" type="' + type + '" placeholder="' + ph + '" class="' + INP + '" /></div>'; }
 
 // ---------- 로그인/가입 ----------
+function authErr(m) {
+  m = String(m);
+  if (m.indexOf("OPERATION_NOT_ALLOWED") >= 0) return "Firebase에서 이메일/비밀번호 로그인이 꺼져 있습니다. (보안 > Authentication > 로그인 방법에서 켜기)";
+  if (m.indexOf("CONFIGURATION_NOT_FOUND") >= 0) return "Authentication의 '시작하기'를 먼저 눌러야 합니다.";
+  if (m.indexOf("API_KEY") >= 0 || m.indexOf("API key") >= 0) return "웹 API 키가 올바르지 않습니다. index.html의 FIREBASE_API_KEY를 확인하세요.";
+  if (m.indexOf("WEAK_PASSWORD") >= 0) return "비밀번호는 6자 이상이어야 합니다.";
+  if (m.indexOf("TOO_MANY") >= 0) return "시도가 너무 많습니다. 잠시 후 다시 시도하세요.";
+  return "오류: " + m;
+}
 window.switchAuthMode = function (m) { state.authMode = m; renderApp(); };
 window.doLogin = async function () {
   if (!FIREBASE_DB_URL || !FIREBASE_API_KEY) { alert("index.html에 FIREBASE_DB_URL / FIREBASE_API_KEY를 먼저 입력해 주세요."); return; }
@@ -206,7 +215,7 @@ window.doLogin = async function () {
   var id = (i ? i.value : "").trim().toLowerCase(), pw = (p ? p.value : "").trim();
   if (!id || !pw) { alert("사번과 비밀번호를 입력해 주세요."); return; }
   try { saveTok(await authCall("signInWithPassword", { email: idToEmail(id), password: pw, returnSecureToken: true })); }
-  catch (e) { alert("사번 또는 비밀번호가 일치하지 않습니다."); return; }
+  catch (e) { alert(/INVALID|EMAIL_NOT_FOUND|PASSWORD/.test(e.message) ? "사번 또는 비밀번호가 일치하지 않습니다." : authErr(e.message)); return; }
   try { await startSession(); } catch (e) { clearTok(); alert("접속 오류입니다. 다시 시도해 주세요."); }
 };
 window.doSignup = async function () {
@@ -221,8 +230,9 @@ window.doSignup = async function () {
   var body = { email: idToEmail(id), password: pw, returnSecureToken: true };
   try { saveTok(await authCall("signUp", body)); }
   catch (e) {
+    if (String(e.message).indexOf("EMAIL_EXISTS") < 0) { alert(authErr(e.message)); return; }
     try { saveTok(await authCall("signInWithPassword", body)); }
-    catch (e2) { alert("이미 가입된 사번이거나 비밀번호가 다릅니다. 로그인해 주세요."); return; }
+    catch (e2) { alert("이미 가입된 사번입니다. 비밀번호를 아는 경우 로그인하고, 모르면 관리자에게 계정 삭제를 요청하세요."); return; }
   }
   try { await db("PUT", "users/" + tok.uid, { id: id, name: name, part: part, role: "user", title: "일반 직원", code: code, createdAt: Date.now() }); }
   catch (e) { clearTok(); alert("가입 코드가 틀렸거나 이미 가입된 사번입니다."); return; }
