@@ -22,13 +22,14 @@ const CATS = ["애로사항", "업무 개선 건의", "연차 신청", "고충 �
 const LEAVE_TYPES = ["연차 (종일)", "오전 반차", "오후 반차", "경조사·병가"];
 const INP = "w-full text-sm border border-slate-200 rounded-xl p-2.5 bg-white";
 const BTN = "w-full bg-blue-900 text-white font-bold py-3 rounded-xl text-sm shadow-sm";
+const APP_VER = "v12";
 const CARD = "bg-white p-4 rounded-2xl border border-slate-200 shadow-sm";
 const LBL = "block text-xs font-bold text-slate-700 mb-1";
 
 var USERS = [], POSTS = [], streams = [];
 var tok = JSON.parse(localStorage.getItem("td_tok") || "null");
 var booting = !!tok;
-const state = { currentUser: null, authMode: "login", tab: "list", filterCat: "전체", selectedPostId: null, editingPostId: null };
+const state = { netErr: "", currentUser: null, authMode: "login", tab: "list", filterCat: "전체", selectedPostId: null, editingPostId: null };
 
 // ---------- 로그인/DB 통신 ----------
 function idToEmail(id) { return String(id).trim().toLowerCase() + "@team-desk.local"; }
@@ -57,10 +58,10 @@ async function getToken() {
   saveTok(d);
   return tok.idToken;
 }
-async function db(method, path, body) {
+async function db(method, path, body, query) {
   var t = await getToken();
   if (!t) throw new Error("login");
-  var r = await fetch(FIREBASE_DB_URL + "/" + path + ".json?auth=" + t, {
+  var r = await fetch(FIREBASE_DB_URL + "/" + path + ".json?auth=" + t + (query ? "&" + query : ""), {
     method: method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
   if (!r.ok) throw new Error("db " + r.status);
   return r.json();
@@ -126,9 +127,20 @@ function startStreams() {
   if (u.role === "admin" || u.role === "assignee") queries.push("");
   else { queries.push(q("authorUid", u.uid)); if (u.role === "leader") queries.push(q("authorPart", u.part)); }
   var stores = [];
+  function load(query, i) {
+    return db("GET", "posts", undefined, query).then(function (s) { stores[i] = s || {}; state.netErr = ""; mergePosts(stores); })
+      .catch(function (e) { state.netErr = "목록 불러오기 실패 (" + e.message + ")"; safeRender(); });
+  }
   queries.forEach(function (query, i) {
+    load(query, i);
     streams.push(stream("posts", query, function (s) { stores[i] = s; mergePosts(stores); }));
   });
+  if (u.role === "user" || u.role === "leader") {
+    var poll = function () { if (!document.hidden) queries.forEach(function (query, i) { load(query, i); }); };
+    var pt = setInterval(poll, 30000);
+    document.addEventListener("visibilitychange", poll);
+    streams.push({ stop: function () { clearInterval(pt); document.removeEventListener("visibilitychange", poll); } });
+  }
   if (u.role === "admin") {
     streams.push(stream("users", "", function (s) {
       USERS = Object.keys(s).map(function (k) { return Object.assign({ uid: k }, s[k]); });
@@ -243,7 +255,7 @@ window.doSignup = async function () {
 };
 window.doLogout = function () {
   stopStreams(); clearTok(); USERS = []; POSTS = [];
-  state.currentUser = null; state.selectedPostId = null; state.editingPostId = null; state.tab = "list";
+  state.currentUser = null; state.selectedPostId = null; state.editingPostId = null; state.tab = "list"; state.netErr = "";
   renderApp();
 };
 
@@ -334,7 +346,7 @@ function authHtml() {
   var warn = (!FIREBASE_DB_URL || !FIREBASE_API_KEY) ? '<p class="text-xs text-red-600 bg-red-50 p-2 rounded-lg">설정 필요: index.html 위쪽의 FIREBASE_DB_URL / FIREBASE_API_KEY를 입력하세요.</p>' : "";
   return '<div class="min-h-screen flex flex-col justify-center px-5 py-8 bg-slate-50 max-w-md mx-auto"><div class="' + CARD + ' p-6 space-y-3.5">'
     + '<div class="w-12 h-12 bg-blue-900 text-white rounded-2xl flex items-center justify-center font-bold">' + (su ? "가입" : "소통") + "</div>"
-    + '<h1 class="text-xl font-bold">' + (su ? "간편 가입하기" : "현장 소통 · 연차 신청") + "</h1>" + warn
+    + '<h1 class="text-xl font-bold">' + (su ? "간편 가입하기" : "현장 소통 · 연차 신청") + "</h1>" + warn + '<p class="text-[10px] text-slate-400">' + APP_VER + "</p>"
     + (su ? field("이름", "signupName", "text", "이름 입력") + field("사번", "signupId", "text", "사번 (영문·숫자)") + field("비밀번호 (6자 이상)", "signupPw", "password", "비밀번호 설정") + field("소속 파트 (선택)", "signupPart", "text", "예: 1파트, 시설파트")
           + '<button type="button" onclick="doSignup()" class="' + BTN + '">가입 완료 (가입 코드 필요)</button>'
         : field("사번", "loginId", "text", "사번 입력") + field("비밀번호", "loginPw", "password", "비밀번호 입력")
@@ -437,8 +449,8 @@ function renderApp() {
   var h = `<div class="max-w-md mx-auto min-h-screen bg-slate-50 pb-24 flex flex-col">
     <header class="bg-blue-900 text-white px-5 pt-5 pb-4 sticky top-0 z-20 shadow-sm"><div class="flex justify-between items-center"><div>
     <span class="text-[11px] bg-blue-800 px-2 py-0.5 rounded-full text-blue-100">${esc(u.part || "소속")} · ${esc(u.title || ROLE_LABELS[u.role])}</span>
-    <h1 class="text-lg font-bold mt-1">${esc(u.name)} (${esc(u.id)})</h1></div>
-    <button type="button" onclick="doLogout()" class="text-xs bg-blue-800 px-3 py-1.5 rounded-lg">로그아웃</button></div></header>`;
+    <h1 class="text-lg font-bold mt-1">${esc(u.name)} (${esc(u.id)}) <span class="text-[10px] font-normal text-blue-200">${APP_VER}</span></h1></div>
+    <button type="button" onclick="doLogout()" class="text-xs bg-blue-800 px-3 py-1.5 rounded-lg">로그아웃</button></div></header>${state.netErr ? '<p class="text-xs text-red-600 bg-red-50 p-2 m-3 rounded-lg">' + esc(state.netErr) + "</p>" : ""}`;
   if (sel) h += detailHtml(u, sel, isMgr);
   else if (state.tab === "write") h += `<main class="p-4 flex-1"><div class="${CARD} p-5"><h2 class="text-base font-bold mb-1">새 글 및 연차 신청</h2>
     <p class="text-xs text-slate-500 mb-4">작성자 정보(${esc(u.name)} · ${esc(u.id)})는 파트장 및 관리자에게 확인됩니다.</p>${formHtml()}
@@ -455,7 +467,8 @@ function renderApp() {
 
 renderApp();
 if (tok) startSession().catch(function () { booting = false; clearTok(); renderApp(); });
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(function () {});
+if ("serviceWorker" in navigator) navigator.serviceWorker.getRegistrations().then(function (rs) { rs.forEach(function (r) { r.unregister(); }); }).catch(function () {});
+if (window.caches) caches.keys().then(function (ks) { ks.forEach(function (k) { caches.delete(k); }); }).catch(function () {});
 </script>
 </body>
 </html>
