@@ -22,14 +22,16 @@ const CATS = ["애로사항", "업무 개선 건의", "연차 신청", "고충 �
 const LEAVE_TYPES = ["연차 (종일)", "오전 반차", "오후 반차", "경조사·병가"];
 const INP = "w-full text-sm border border-slate-200 rounded-xl p-2.5 bg-white";
 const BTN = "w-full bg-blue-900 text-white font-bold py-3 rounded-xl text-sm shadow-sm";
-const APP_VER = "v12";
+const APP_VER = "v15";
 const CARD = "bg-white p-4 rounded-2xl border border-slate-200 shadow-sm";
 const LBL = "block text-xs font-bold text-slate-700 mb-1";
+function lvDates(lv) { if (!lv) return []; var a = [lv.d1, lv.d2, lv.d3].filter(Boolean); return a.length ? a : (lv.date ? [lv.date] : []); }
+function md(d) { var x = String(d).split("-"); return x.length === 3 ? Number(x[1]) + "/" + Number(x[2]) : d; }
 
-var USERS = [], POSTS = [], streams = [];
+var USERS = [], POSTS = [], NOTICES = [], PRAISES = [], streams = [];
 var tok = JSON.parse(localStorage.getItem("td_tok") || "null");
 var booting = !!tok;
-const state = { netErr: "", currentUser: null, authMode: "login", tab: "list", filterCat: "전체", selectedPostId: null, editingPostId: null };
+const state = { netErr: "", noticeForm: null, noticeOpen: null, pT: "", pC: "", praiseEdit: null, calMonth: new Date().getFullYear() + "-" + String(new Date().getMonth() + 1).padStart(2, "0"), calSel: null, calPart: "전체", currentUser: null, authMode: "login", tab: "list", filterCat: "전체", selectedPostId: null, editingPostId: null };
 
 // ---------- 로그인/DB 통신 ----------
 function idToEmail(id) { return String(id).trim().toLowerCase() + "@team-desk.local"; }
@@ -119,6 +121,18 @@ function mergePosts(stores) {
   }).sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
   safeRender();
 }
+function setNotices(s) {
+  NOTICES = Object.keys(s || {}).map(function (k) { return s[k]; }).filter(function (n) { return n && n.title; })
+    .sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
+  safeRender();
+}
+function setPraises(s) {
+  PRAISES = Object.keys(s || {}).map(function (k) { return s[k]; }).filter(function (n) { return n && n.target; })
+    .sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
+  safeRender();
+}
+function loadPraises() { return db("GET", "praises").then(setPraises).catch(function () {}); }
+function loadNotices() { return db("GET", "notices").then(setNotices).catch(function () {}); }
 function startStreams() {
   stopStreams();
   var u = state.currentUser;
@@ -126,6 +140,9 @@ function startStreams() {
   var queries = [];
   if (u.role === "admin" || u.role === "assignee") queries.push("");
   else { queries.push(q("authorUid", u.uid)); if (u.role === "leader") queries.push(q("authorPart", u.part)); }
+  loadNotices(); loadPraises();
+  streams.push(stream("notices", "", setNotices));
+  streams.push(stream("praises", "", setPraises));
   var stores = [];
   function load(query, i) {
     return db("GET", "posts", undefined, query).then(function (s) { stores[i] = s || {}; state.netErr = ""; mergePosts(stores); })
@@ -136,7 +153,7 @@ function startStreams() {
     streams.push(stream("posts", query, function (s) { stores[i] = s; mergePosts(stores); }));
   });
   if (u.role === "user" || u.role === "leader") {
-    var poll = function () { if (!document.hidden) queries.forEach(function (query, i) { load(query, i); }); };
+    var poll = function () { if (!document.hidden) { queries.forEach(function (query, i) { load(query, i); }); loadNotices(); loadPraises(); } };
     var pt = setInterval(poll, 30000);
     document.addEventListener("visibilitychange", poll);
     streams.push({ stop: function () { clearInterval(pt); document.removeEventListener("visibilitychange", poll); } });
@@ -206,7 +223,7 @@ function stamp(suffix) {
   var d = new Date(), p = function (n) { return String(n).padStart(2, "0"); };
   return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes()) + (suffix || "");
 }
-function badge(s) { return s === "처리완료" ? "bg-emerald-100 text-emerald-700" : s === "검토중" ? "bg-amber-100 text-amber-700" : "bg-slate-200 text-slate-700"; }
+function badge(s) { return s === "조정요청" ? "bg-rose-100 text-rose-700" : s === "처리완료" ? "bg-emerald-100 text-emerald-700" : s === "검토중" ? "bg-amber-100 text-amber-700" : "bg-slate-200 text-slate-700"; }
 function opts(arr, sel) { return arr.map(function (a) { return '<option value="' + esc(a) + '"' + (a === sel ? " selected" : "") + ">" + esc(a) + "</option>"; }).join(""); }
 function field(label, id, type, ph) { return '<div><label class="' + LBL + '">' + label + '</label><input id="' + id + '" type="' + type + '" placeholder="' + ph + '" class="' + INP + '" /></div>'; }
 
@@ -254,7 +271,7 @@ window.doSignup = async function () {
   setTimeout(function () { var el = document.getElementById("loginId"); if (el) el.value = id; }, 30);
 };
 window.doLogout = function () {
-  stopStreams(); clearTok(); USERS = []; POSTS = [];
+  stopStreams(); clearTok(); USERS = []; POSTS = []; NOTICES = []; PRAISES = []; state.pT = ""; state.pC = ""; state.praiseEdit = null;
   state.currentUser = null; state.selectedPostId = null; state.editingPostId = null; state.tab = "list"; state.netErr = "";
   renderApp();
 };
@@ -283,8 +300,13 @@ function readForm() {
   var cat = g("fCat"), t = g("fTitle"), c = g("fContent");
   if (!t) { alert("제목을 입력해 주세요."); return null; }
   if (!c) { alert("상세 내용을 입력해 주세요."); return null; }
-  return { category: cat, title: t, content: c,
-    leaveInfo: cat === "연차 신청" ? { type: g("fLvType"), date: g("fLvDate"), substitute: g("fLvSub") || "미정" } : null };
+  var li = null;
+  if (cat === "연차 신청") {
+    li = { type: g("fLvType") };
+    ["fLv1", "fLv2", "fLv3"].forEach(function (id, i) { var v = g(id); if (v) li["d" + (i + 1)] = v; });
+    if (!li.d1) { alert("희망일 1순위는 꼭 입력해 주세요."); return null; }
+  }
+  return { category: cat, title: t, content: c, leaveInfo: li };
 }
 window.doCreatePost = function () {
   var u = state.currentUser, f = readForm();
@@ -357,15 +379,13 @@ function authHtml() {
 
 function formHtml(p) {
   p = p || { category: CATS[0] };
-  var lv = p.leaveInfo || {}, amber = "w-full text-xs border border-amber-200 rounded-lg p-2 bg-white", al = "block text-[11px] font-bold text-amber-800 mb-1";
+  var lv = p.leaveInfo || {}, ds = lvDates(p.leaveInfo), amber = "w-full text-xs border border-amber-200 rounded-lg p-2 bg-white", al = "block text-[11px] font-bold text-amber-800 mb-1";
   return `<div class="space-y-3.5">
     <div><label class="${LBL}">구분</label><select id="fCat" onchange="document.getElementById('leaveBox').classList.toggle('hidden',this.value!=='연차 신청')" class="${INP} font-semibold">${opts(CATS, p.category)}</select></div>
     <div id="leaveBox" class="${p.category === "연차 신청" ? "" : "hidden"} bg-amber-50 p-3 rounded-xl border border-amber-200 space-y-2.5">
-      <div class="grid grid-cols-2 gap-2">
-        <div><label class="${al}">연차 종류</label><select id="fLvType" class="${amber}">${opts(LEAVE_TYPES, lv.type)}</select></div>
-        <div><label class="${al}">희망 사용일</label><input id="fLvDate" type="date" value="${esc(lv.date || "")}" class="${amber}" /></div>
-      </div>
-      <div><label class="${al}">대직자</label><input id="fLvSub" type="text" value="${esc(lv.substitute || "")}" placeholder="대체 근무자 이름 (없으면 비워두세요)" class="${amber}" /></div>
+      <div><label class="${al}">연차 종류</label><select id="fLvType" class="${amber}">${opts(LEAVE_TYPES, lv.type)}</select></div>
+      <p class="text-[11px] text-amber-800">희망일은 최대 3개까지 받습니다. 1순위를 가장 우선으로 검토합니다.</p>
+      ${[1, 2, 3].map(function (n) { return `<div class="flex items-center gap-2"><label class="${al} w-20 mb-0 shrink-0">${n}순위${n === 1 ? " (필수)" : ""}</label><input id="fLv${n}" type="date" value="${esc(ds[n - 1] || "")}" class="${amber}" /></div>`; }).join("")}
     </div>
     <div><label class="${LBL}">제목</label><input id="fTitle" type="text" value="${esc(p.title || "")}" placeholder="제목을 입력하세요" class="${INP}" /></div>
     <div><label class="${LBL}">상세 내용</label><textarea id="fContent" rows="5" placeholder="구체적인 내용이나 사유를 작성해 주세요." class="${INP}">${esc(p.content || "")}</textarea></div>
@@ -376,7 +396,7 @@ function detailHtml(u, p, isMgr) {
   var isAuthor = String(p.authorId) === String(u.id), editing = state.editingPostId === p.id, lv = p.leaveInfo, cm = p.comments || [];
   var h = `<main class="p-4 space-y-4 flex-1"><div class="flex justify-between items-center">
     <button type="button" onclick="openPost(null)" class="text-xs font-bold text-blue-900">← 목록으로 돌아가기</button><div class="flex gap-1.5">
-    ${isAuthor && !editing ? `<button type="button" onclick="startEditPost('${p.id}')" class="text-xs font-bold px-3 py-1.5 rounded-lg bg-slate-200">수정</button>` : ""}
+    ${isAuthor && !editing && !(p.category === "연차 신청" && p.status === "처리완료") ? `<button type="button" onclick="startEditPost('${p.id}')" class="text-xs font-bold px-3 py-1.5 rounded-lg bg-slate-200">수정</button>` : ""}
     ${isAuthor || isMgr ? `<button type="button" onclick="deletePostItem('${p.id}')" class="text-xs font-bold px-3 py-1.5 rounded-lg bg-red-100 text-red-700">삭제</button>` : ""}
     </div></div>`;
   if (editing) {
@@ -390,13 +410,13 @@ function detailHtml(u, p, isMgr) {
       ${isMgr ? `<div class="bg-indigo-50 border border-indigo-100 px-3 py-2 rounded-xl text-xs text-indigo-900 font-semibold">작성자 확인됨: ${esc(p.authorName)} (사번 ${esc(p.authorId)} · ${esc(p.authorPart)})</div>` : ""}
       <h2 class="text-base font-bold">${esc(p.title)}</h2>
       <p class="text-[11px] text-slate-400">접수일시: ${esc(p.dateStr)} · 담당자: ${esc(p.assignee)}</p>
-      ${lv ? `<div class="bg-amber-50 border border-amber-200 p-3 rounded-xl text-xs text-amber-900 space-y-1"><p><strong>• 연차 구분:</strong> ${esc(lv.type)}</p><p><strong>• 희망 사용일:</strong> ${esc(lv.date || "날짜미정")}</p><p><strong>• 대직자:</strong> ${esc(lv.substitute)}</p></div>` : ""}
+      ${lv ? `<div class="bg-amber-50 border border-amber-200 p-3 rounded-xl text-xs text-amber-900 space-y-1"><p><strong>• 연차 구분:</strong> ${esc(lv.type)}</p>${lvDates(lv).map(function (d, i) { return `<p><strong>• 희망일 ${i + 1}순위:</strong> ${esc(d)}</p>`; }).join("") || "<p>희망일 미입력</p>"}</div>` : ""}
       <div class="text-sm text-slate-700 whitespace-pre-line pt-2 border-t border-slate-100 leading-relaxed">${esc(p.content)}</div></div>`;
   }
   if (isMgr) {
     h += `<div class="${CARD} border-blue-200 space-y-3"><h3 class="text-xs font-bold text-blue-900">관리자 · 파트장 처리 패널</h3>
       <div class="grid grid-cols-2 gap-2">
-        <div><label class="block text-[11px] text-slate-500 mb-1">진행 상태</label><select onchange="updatePostField('${p.id}','status',this.value)" class="w-full text-xs border border-slate-200 rounded-lg p-2 bg-slate-50">${opts(["접수대기", "검토중", "처리완료"], p.status)}</select></div>
+        <div><label class="block text-[11px] text-slate-500 mb-1">진행 상태</label><select onchange="updatePostField('${p.id}','status',this.value)" class="w-full text-xs border border-slate-200 rounded-lg p-2 bg-slate-50">${opts(["접수대기", "검토중", "조정요청", "처리완료"], p.status)}</select></div>
         <div><label class="block text-[11px] text-slate-500 mb-1">지정 담당자</label><select onchange="updatePostField('${p.id}','assignee',this.value)" class="w-full text-xs border border-slate-200 rounded-lg p-2 bg-slate-50">${opts(ASSIGNEES, p.assignee)}</select></div>
       </div>
       <div><label class="block text-[11px] text-slate-500 mb-1">공식 답변 / 처리 결과</label>
@@ -411,17 +431,57 @@ function detailHtml(u, p, isMgr) {
   return h;
 }
 
+window.toggleNotice = function (id) { state.noticeOpen = state.noticeOpen === id ? null : id; renderApp(); };
+window.openNoticeForm = function (id) { state.noticeForm = id || "new"; renderApp(); };
+window.cancelNotice = function () { state.noticeForm = null; renderApp(); };
+window.saveNotice = function () {
+  var t = document.getElementById("nTitle"), c = document.getElementById("nContent");
+  var title = (t ? t.value : "").trim(), content = (c ? c.value : "").trim();
+  if (!title || !content) { alert("제목과 내용을 입력해 주세요."); return; }
+  var id = state.noticeForm === "new" ? "n_" + Date.now() : state.noticeForm;
+  var old = NOTICES.find(function (n) { return n.id === id; });
+  var n = { id: id, title: title, content: content, authorName: state.currentUser.name,
+    createdAt: old ? old.createdAt : Date.now(), dateStr: old ? String(old.dateStr).replace(" (수정됨)", "") + " (수정됨)" : stamp() };
+  NOTICES = [n].concat(NOTICES.filter(function (x) { return x.id !== id; })).sort(function (a, b) { return b.createdAt - a.createdAt; });
+  dbw("PUT", "notices/" + id, n);
+  state.noticeForm = null; state.noticeOpen = id; renderApp();
+};
+window.deleteNotice = function (id) {
+  if (!confirm("이 공지를 삭제할까요?")) return;
+  NOTICES = NOTICES.filter(function (n) { return n.id !== id; });
+  dbw("DELETE", "notices/" + id); renderApp();
+};
+function noticeHtml(u) {
+  var isAdmin = u.role === "admin", f = state.noticeForm, list = NOTICES.slice(0, 5);
+  if (!list.length && !isAdmin) return "";
+  var cur = f && f !== "new" ? NOTICES.find(function (n) { return n.id === f; }) : null;
+  var form = f ? `<div class="space-y-2 bg-white rounded-xl p-3 border border-blue-200">
+    <input id="nTitle" type="text" value="${esc(cur ? cur.title : "")}" placeholder="공지 제목" class="${INP}" />
+    <textarea id="nContent" rows="5" placeholder="공지 내용" class="${INP}">${esc(cur ? cur.content : "")}</textarea>
+    <div class="grid grid-cols-2 gap-2"><button type="button" onclick="cancelNotice()" class="py-2 rounded-xl bg-slate-100 text-xs font-bold">취소</button>
+    <button type="button" onclick="saveNotice()" class="py-2 rounded-xl bg-blue-900 text-white text-xs font-bold">공지 등록</button></div></div>` : "";
+  return `<div class="bg-blue-50 border border-blue-200 rounded-2xl p-3 space-y-2">
+    <div class="flex justify-between items-center"><h2 class="text-xs font-bold text-blue-900">공지사항</h2>
+    ${isAdmin && !f ? '<button type="button" onclick="openNoticeForm()" class="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-blue-900 text-white">+ 공지 작성</button>' : ""}</div>${form}
+    ${list.map(function (n) {
+      var open = state.noticeOpen === n.id;
+      return `<div class="bg-white rounded-xl border border-slate-200"><button type="button" onclick="toggleNotice('${n.id}')" class="w-full text-left p-2.5 flex justify-between gap-2"><span class="text-xs font-bold ${open ? "text-blue-900" : "text-slate-800"}">${esc(n.title)}</span><span class="text-[10px] text-slate-400 shrink-0">${esc(n.dateStr)}</span></button>
+      ${open ? `<div class="px-2.5 pb-2.5 space-y-2"><p class="text-xs text-slate-700 whitespace-pre-line leading-relaxed">${esc(n.content)}</p>${isAdmin ? `<div class="flex gap-1.5"><button type="button" onclick="openNoticeForm('${n.id}')" class="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-slate-200">수정</button><button type="button" onclick="deleteNotice('${n.id}')" class="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-red-100 text-red-700">삭제</button></div>` : ""}</div>` : ""}</div>`;
+    }).join("")}</div>`;
+}
+
 function listHtml(u, posts, isMgr) {
   var cats = ["전체"].concat(CATS);
+  var adj = posts.some(function (p) { return p.category === "연차 신청" && p.status === "조정요청" && String(p.authorId) === String(u.id); });
   var list = state.filterCat === "전체" ? posts : posts.filter(function (p) { return p.category === state.filterCat; });
-  return `<main class="p-4 space-y-3 flex-1"><div class="flex gap-1.5 overflow-x-auto pb-1">
+  return `<main class="p-4 space-y-3 flex-1">${noticeHtml(u)}${adj ? '<div class="bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold p-3 rounded-xl">연차 일정 조정 요청이 있습니다. 해당 글을 열어 [수정]에서 희망일을 조정해 주세요.</div>' : ""}<div class="flex gap-1.5 overflow-x-auto pb-1">
     ${cats.map(function (c) { return `<button type="button" onclick="setFilterCat('${c}')" class="px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap ${state.filterCat === c ? "bg-blue-900 text-white" : "bg-white text-slate-600 border border-slate-200"}">${c}</button>`; }).join("")}</div>
     <div class="text-[11px] text-slate-500 px-1 flex justify-between"><span>열람 가능 문서: <strong>${list.length}건</strong></span><span>${u.role === "user" ? "본인 작성글만 표시됨" : "권한 범위 내 작성자 표시됨"}</span></div>
     <div class="space-y-2.5">${list.map(function (p) {
       return `<div onclick="openPost('${p.id}')" class="${CARD} cursor-pointer space-y-2">
         <div class="flex justify-between items-center"><span class="text-[11px] font-bold text-blue-800 bg-blue-50 px-2 py-0.5 rounded-md">${esc(p.category)}</span><span class="text-[11px] font-bold px-2 py-0.5 rounded-full ${badge(p.status)}">${esc(p.status)}</span></div>
         <h3 class="text-sm font-bold line-clamp-1">${esc(p.title)}</h3>
-        ${p.leaveInfo ? `<p class="text-xs text-amber-800 font-medium">연차: ${esc(p.leaveInfo.type)} (${esc(p.leaveInfo.date || "날짜미정")})</p>` : ""}
+        ${p.leaveInfo ? `<p class="text-xs text-amber-800 font-medium">연차: ${esc(p.leaveInfo.type)} (${esc(lvDates(p.leaveInfo).map(md).join(" · ") || "날짜미정")})</p>` : ""}
         <div class="flex justify-between items-center text-[11px] text-slate-400 pt-1 border-t border-slate-100"><span>${isMgr ? `작성자: <strong class="text-slate-600">${esc(p.authorName)}(${esc(p.authorPart)})</strong>` : "비공개 접수"}</span><span>${esc(p.dateStr)}</span></div></div>`;
     }).join("") || '<div class="text-center py-12 bg-white rounded-2xl border border-slate-200 text-xs text-slate-400">등록된 내역이 없습니다.</div>'}</div></main>`;
 }
@@ -441,6 +501,95 @@ function usersHtml() {
     }).join("")}</main>`;
 }
 
+window.calMove = function (n) {
+  var d = new Date(Number(state.calMonth.slice(0, 4)), Number(state.calMonth.slice(5, 7)) - 1 + n, 1);
+  state.calMonth = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"); state.calSel = null; renderApp();
+};
+window.calPick = function (d) { state.calSel = state.calSel === d ? null : d; renderApp(); };
+window.calPartSet = function (v) { state.calPart = v; state.calSel = null; renderApp(); };
+function leavePosts() {
+  return visiblePosts().filter(function (p) { return p.category === "연차 신청" && (state.calPart === "전체" || p.authorPart === state.calPart); });
+}
+window.requestAdjust = function () {
+  var t = leavePosts().filter(function (p) { return p.status !== "처리완료"; });
+  if (!t.length) { alert("조정 요청할 연차 신청이 없습니다."); return; }
+  var msg = prompt("작성자에게 보낼 안내 문구", "희망일이 겹쳐 조정이 필요합니다. 희망일을 확인하고 수정해 주세요.");
+  if (!msg || !confirm(t.length + "건에 조정 요청을 보냅니다. 진행할까요?")) return;
+  var ids = {}; t.forEach(function (p) { ids[p.id] = 1; });
+  savePosts(POSTS.map(function (p) { return ids[p.id] ? Object.assign({}, p, { status: "조정요청", officialReply: msg }) : p; }));
+  renderApp();
+};
+window.copyLeaveSummary = function () {
+  var list = leavePosts().slice().sort(function (a, b) { return (a.authorPart || "").localeCompare(b.authorPart || "") || (a.createdAt - b.createdAt); });
+  if (!list.length) { alert("취합할 연차 신청이 없습니다."); return; }
+  var out = "[연차 희망 취합]", cur = null;
+  list.forEach(function (p) {
+    if (p.authorPart !== cur) { cur = p.authorPart; out += "\n\n■ " + cur; }
+    out += "\n- " + p.authorName + "(" + p.authorId + ") " + lvDates(p.leaveInfo).map(function (d, i) { return md(d) + "(" + (i + 1) + ")"; }).join(", ") + " / " + p.leaveInfo.type + " / " + p.status;
+  });
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(out).then(function () { alert("복사되었습니다."); }).catch(function () { prompt("복사해서 사용하세요", out); });
+  else prompt("복사해서 사용하세요", out);
+};
+function calHtml(u) {
+  var ym = state.calMonth, y = Number(ym.slice(0, 4)), m = Number(ym.slice(5, 7));
+  var parts = ["전체"].concat(visiblePosts().filter(function (p) { return p.category === "연차 신청"; }).map(function (p) { return p.authorPart; }).filter(function (v, i, a) { return v && a.indexOf(v) === i; }));
+  var map = {};
+  leavePosts().forEach(function (p) { lvDates(p.leaveInfo).forEach(function (d, i) { (map[d] = map[d] || []).push({ p: p, r: i + 1 }); }); });
+  var cells = "", first = new Date(y, m - 1, 1).getDay(), days = new Date(y, m, 0).getDate();
+  for (var i = 0; i < first; i++) cells += "<div></div>";
+  for (var d = 1; d <= days; d++) {
+    var key = ym + "-" + String(d).padStart(2, "0"), es = map[key] || [], act = state.calSel === key;
+    cells += `<button type="button" onclick="calPick('${key}')" class="min-h-[54px] rounded-lg border text-left p-1 ${act ? "border-blue-900 bg-blue-50" : "border-slate-200 bg-white"}"><div class="text-[11px] font-bold">${d}</div>${es.slice(0, 2).map(function (e) { return `<div class="text-[9px] leading-tight truncate ${e.r === 1 ? "text-blue-900 font-bold" : "text-slate-500"}">${esc(e.p.authorName)}</div>`; }).join("")}${es.length > 2 ? `<div class="text-[9px] text-slate-400">+${es.length - 2}</div>` : ""}</button>`;
+  }
+  var sel = state.calSel ? (map[state.calSel] || []) : null;
+  var detail = sel ? `<div class="${CARD} space-y-2"><h3 class="text-xs font-bold">${md(state.calSel)} 희망자 (${sel.length}명)</h3>${sel.map(function (e) { return `<div onclick="openPost('${e.p.id}')" class="flex justify-between items-center text-xs bg-slate-50 rounded-lg p-2 cursor-pointer"><span><strong>${esc(e.p.authorName)}</strong> (${esc(e.p.authorPart)}) · ${e.r}순위 · ${esc(e.p.leaveInfo.type)}</span><span class="font-bold px-2 py-0.5 rounded-full ${badge(e.p.status)}">${esc(e.p.status)}</span></div>`; }).join("") || '<p class="text-xs text-slate-400">신청자가 없습니다.</p>'}</div>` : "";
+  return `<main class="p-4 space-y-3 flex-1"><div class="${CARD} space-y-2">
+    <div class="flex justify-between items-center"><button type="button" onclick="calMove(-1)" class="px-3 py-1 rounded-lg bg-slate-100 font-bold">◀</button><h2 class="text-sm font-bold">${y}년 ${m}월 연차 희망 현황</h2><button type="button" onclick="calMove(1)" class="px-3 py-1 rounded-lg bg-slate-100 font-bold">▶</button></div>
+    ${u.role !== "leader" ? `<select onchange="calPartSet(this.value)" class="${INP} text-xs">${opts(parts, state.calPart)}</select>` : ""}
+    <div class="grid grid-cols-2 gap-2"><button type="button" onclick="copyLeaveSummary()" class="py-2 rounded-xl bg-slate-800 text-white text-xs font-bold">취합 내용 복사</button><button type="button" onclick="requestAdjust()" class="py-2 rounded-xl bg-rose-600 text-white text-xs font-bold">조정 요청 전파</button></div>
+    <p class="text-[10px] text-slate-400">진한 이름은 1순위 희망일입니다. 날짜를 누르면 신청자 목록이 나옵니다.</p></div>
+    <div class="grid grid-cols-7 gap-1 text-center text-[10px] font-bold text-slate-500">${["일", "월", "화", "수", "목", "금", "토"].map(function (x) { return "<div>" + x + "</div>"; }).join("")}</div>
+    <div class="grid grid-cols-7 gap-1">${cells}</div>${detail}</main>`;
+}
+
+window.savePraise = function () {
+  var target = (state.pT || "").trim(), content = (state.pC || "").trim();
+  if (!target || !content) { alert("칭찬할 분과 내용을 입력해 주세요."); return; }
+  var u = state.currentUser, id = state.praiseEdit || "pr_" + Date.now() + "_" + Math.floor(Math.random() * 1000);
+  var old = PRAISES.find(function (x) { return x.id === id; });
+  var n = { id: id, authorUid: old ? old.authorUid : u.uid, authorName: old ? old.authorName : u.name, authorPart: old ? old.authorPart : (u.part || "현장"),
+    target: target, content: content, createdAt: old ? old.createdAt : Date.now(),
+    dateStr: old ? String(old.dateStr).replace(" (수정됨)", "") + " (수정됨)" : stamp() };
+  PRAISES = [n].concat(PRAISES.filter(function (x) { return x.id !== id; })).sort(function (a, b) { return b.createdAt - a.createdAt; });
+  dbw("PUT", "praises/" + id, n);
+  state.pT = ""; state.pC = ""; state.praiseEdit = null; renderApp();
+};
+window.editPraise = function (id) {
+  var x = PRAISES.find(function (y) { return y.id === id; });
+  if (!x) return;
+  state.praiseEdit = id; state.pT = x.target; state.pC = x.content; renderApp(); window.scrollTo(0, 0);
+};
+window.cancelPraise = function () { state.pT = ""; state.pC = ""; state.praiseEdit = null; renderApp(); };
+window.deletePraise = function (id) {
+  if (!confirm("이 칭찬 글을 삭제할까요?")) return;
+  PRAISES = PRAISES.filter(function (x) { return x.id !== id; });
+  dbw("DELETE", "praises/" + id); renderApp();
+};
+function praiseHtml(u) {
+  var isAdmin = u.role === "admin", ed = !!state.praiseEdit;
+  return `<main class="p-4 space-y-3 flex-1"><div class="${CARD} space-y-2.5"><h2 class="text-sm font-bold text-pink-700">칭찬합시다</h2>
+    <p class="text-xs text-slate-500">동료의 좋은 점, 고마웠던 일을 남겨 주세요. 모든 직원이 볼 수 있습니다.</p>
+    <input type="text" value="${esc(state.pT)}" oninput="state.pT=this.value" placeholder="칭찬할 분 (이름, 파트)" class="${INP}" />
+    <textarea rows="4" oninput="state.pC=this.value" placeholder="칭찬 내용을 적어 주세요." class="${INP}">${esc(state.pC)}</textarea>
+    <div class="grid ${ed ? "grid-cols-2" : "grid-cols-1"} gap-2">${ed ? '<button type="button" onclick="cancelPraise()" class="py-3 rounded-xl bg-slate-100 text-xs font-bold">취소</button>' : ""}<button type="button" onclick="savePraise()" class="${BTN}">${ed ? "수정 저장" : "칭찬 등록"}</button></div></div>
+    ${PRAISES.slice(0, 30).map(function (x) {
+      var mine = x.authorUid === u.uid;
+      return `<div class="${CARD} space-y-1.5"><div class="flex justify-between items-center"><span class="text-xs font-bold text-pink-700">${esc(x.target)} 님께</span><span class="text-[10px] text-slate-400">${esc(x.dateStr)}</span></div>
+      <p class="text-sm text-slate-800 whitespace-pre-line">${esc(x.content)}</p>
+      <div class="flex justify-between items-center text-[11px] text-slate-400"><span>${esc(x.authorName)} (${esc(x.authorPart)})</span><span class="flex gap-1.5">${mine ? `<button type="button" onclick="editPraise('${x.id}')" class="font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">수정</button>` : ""}${mine || isAdmin ? `<button type="button" onclick="deletePraise('${x.id}')" class="font-bold px-2 py-0.5 rounded bg-red-50 text-red-600">삭제</button>` : ""}</span></div></div>`;
+    }).join("") || '<div class="text-center py-10 text-xs text-slate-400">아직 칭찬이 없습니다. 첫 칭찬을 남겨 보세요.</div>'}</main>`;
+}
+
 function renderApp() {
   var root = document.getElementById("app"), u = state.currentUser;
   if (!u) { root.innerHTML = booting ? '<div class="min-h-screen flex items-center justify-center text-sm text-slate-500">불러오는 중...</div>' : authHtml(); return; }
@@ -455,13 +604,18 @@ function renderApp() {
   else if (state.tab === "write") h += `<main class="p-4 flex-1"><div class="${CARD} p-5"><h2 class="text-base font-bold mb-1">새 글 및 연차 신청</h2>
     <p class="text-xs text-slate-500 mb-4">작성자 정보(${esc(u.name)} · ${esc(u.id)})는 파트장 및 관리자에게 확인됩니다.</p>${formHtml()}
     <button type="button" onclick="doCreatePost()" class="${BTN} mt-4">접수 등록하기</button></div></main>`;
+  else if (state.tab === "praise") h += praiseHtml(u);
+  else if (state.tab === "cal" && isMgr) h += calHtml(u);
   else if (state.tab === "users" && isAdmin) h += usersHtml();
   else h += listHtml(u, posts, isMgr);
+  var cols = 3 + (isMgr ? 1 : 0) + (isAdmin ? 1 : 0);
   var on = function (t) { return state.tab === t ? "text-blue-900" : "text-slate-400"; };
-  h += `<nav class="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white border-t border-slate-200 grid ${isAdmin ? "grid-cols-3" : "grid-cols-2"} py-2.5 px-3 z-20">
-    <button type="button" onclick="setTab('list')" class="text-xs font-bold ${on("list")}">접수 목록</button>
-    <button type="button" onclick="setTab('write')" class="text-xs font-bold ${on("write")}">글쓰기 · 연차</button>
-    ${isAdmin ? `<button type="button" onclick="setTab('users')" class="text-xs font-bold ${on("users")}">인원 · 권한</button>` : ""}</nav></div>`;
+  h += `<nav class="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white border-t border-slate-200 grid grid-cols-${cols} py-2.5 px-3 z-20">
+    <button type="button" onclick="setTab('list')" class="text-[11px] font-bold ${on("list")}">접수 목록</button>
+    <button type="button" onclick="setTab('write')" class="text-[11px] font-bold ${on("write")}">글쓰기 · 연차</button>
+    <button type="button" onclick="setTab('praise')" class="text-[11px] font-bold ${on("praise")}">칭찬합시다</button>
+    ${isMgr ? `<button type="button" onclick="setTab('cal')" class="text-[11px] font-bold ${on("cal")}">연차 달력</button>` : ""}
+    ${isAdmin ? `<button type="button" onclick="setTab('users')" class="text-[11px] font-bold ${on("users")}">인원 · 권한</button>` : ""}</nav></div>`;
   root.innerHTML = h;
 }
 
