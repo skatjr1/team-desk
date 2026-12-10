@@ -35,7 +35,7 @@ const CATS = ["애로사항", "업무 개선 건의", "연차 신청", "고충 �
 const LEAVE_TYPES = ["연차 (종일)", "경조사·병가"];
 const INP = "w-full text-sm border border-slate-200 rounded-xl p-2.5 bg-white";
 const BTN = "w-full bg-blue-900 text-white font-bold py-3 rounded-xl text-sm shadow-sm";
-const APP_VER = "v21";
+const APP_VER = "v23";
 const CARD = "bg-white p-4 rounded-2xl border border-slate-200 shadow-sm";
 const LBL = "block text-xs font-bold text-slate-700 mb-1";
 function lvDates(lv) {
@@ -449,7 +449,7 @@ function formHtml(p) {
   var amber = "w-full text-xs border border-amber-200 rounded-lg p-2 bg-white", al = "block text-[11px] font-bold text-amber-800 mb-1";
   if (!ds.length) ds = [""];
   return `<div class="space-y-3.5">
-    <div><label class="${LBL}">구분</label><select id="fCat" onchange="toggleCat(this.value)" class="${INP} font-semibold">${opts(CATS, p.category)}</select></div>
+    <div><label class="${LBL}">구분</label><select id="fCat" onchange="toggleCat(this.value)" class="${INP} font-semibold">${opts(CATS.indexOf(p.category) < 0 ? CATS.concat([p.category]) : CATS, p.category)}</select></div>
     <div id="leaveBox" class="${isL ? "" : "hidden"} bg-amber-50 p-3 rounded-xl border border-amber-200 space-y-2.5">
       <div><label class="${al}">연차 종류</label><select id="fLvType" class="${amber}">${opts(LEAVE_TYPES, lv.type)}</select></div>
       <div><label class="${al}">희망 날짜 (필요한 만큼 추가)</label>
@@ -540,19 +540,19 @@ function noticeHtml(u) {
 }
 
 function listHtml(u, posts, isMgr) {
-  var cats = ["전체"].concat(CATS);
+  var cats = ["전체"].concat(CATS.filter(function (c) { return c !== "고충 및 불편사항"; }), ["칭찬"]);
   var adj = posts.some(function (p) { return p.category === "연차 신청" && p.status === "조정요청" && String(p.authorId) === String(u.id); });
   var list = state.filterCat === "전체" ? posts : posts.filter(function (p) { return p.category === state.filterCat; });
   return `<main class="p-4 space-y-3 flex-1">${noticeHtml(u)}${adj ? '<div class="bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold p-3 rounded-xl">연차 일정 조정 요청이 있습니다. 해당 글을 열어 [수정]에서 희망일을 조정해 주세요.</div>' : ""}<div class="flex gap-1.5 overflow-x-auto pb-1">
-    ${cats.map(function (c) { return `<button type="button" onclick="setFilterCat('${c}')" class="px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap ${state.filterCat === c ? "bg-blue-900 text-white" : "bg-white text-slate-600 border border-slate-200"}">${c}</button>`; }).join("")}</div>
-    <div class="text-[11px] text-slate-500 px-1 flex justify-between"><span>열람 가능 문서: <strong>${list.length}건</strong></span><span>${u.role === "user" ? "본인 작성글만 표시됨" : "권한 범위 내 작성자 표시됨"}</span></div>
+    ${cats.map(function (c) { return `<button type="button" onclick="setFilterCat('${c}')" class="px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap ${state.filterCat === c ? (c === "칭찬" ? "bg-pink-600 text-white" : "bg-blue-900 text-white") : "bg-white text-slate-600 border border-slate-200"}">${c}</button>`; }).join("")}</div>
+    ${state.filterCat === "칭찬" ? praiseBody(u) : `<div class="text-[11px] text-slate-500 px-1 flex justify-between"><span>열람 가능 문서: <strong>${list.length}건</strong></span><span>${u.role === "user" ? "본인 작성글만 표시됨" : "권한 범위 내 작성자 표시됨"}</span></div>
     <div class="space-y-2.5">${list.map(function (p) {
       return `<div onclick="openPost('${p.id}')" class="${CARD} cursor-pointer space-y-2">
         <div class="flex justify-between items-center"><span class="text-[11px] font-bold text-blue-800 bg-blue-50 px-2 py-0.5 rounded-md">${esc(p.category)}</span><span class="text-[11px] font-bold px-2 py-0.5 rounded-full ${badge(p.status)}">${esc(p.status)}</span></div>
         <h3 class="text-sm font-bold line-clamp-1">${esc(p.title)}</h3>
         ${p.leaveInfo ? `<p class="text-xs text-amber-800 font-medium">연차: ${esc(p.leaveInfo.type)} (${esc(lvLabel(p.leaveInfo) || "날짜미정")})</p>` : ""}
         <div class="flex justify-between items-center text-[11px] text-slate-400 pt-1 border-t border-slate-100"><span>${isMgr ? `작성자: <strong class="text-slate-600">${esc(p.authorName)}(${esc(p.authorPart)})</strong>` : "비공개 접수"}</span><span>${esc(p.dateStr)}</span></div></div>`;
-    }).join("") || '<div class="text-center py-12 bg-white rounded-2xl border border-slate-200 text-xs text-slate-400">등록된 내역이 없습니다.</div>'}</div></main>`;
+    }).join("") || '<div class="text-center py-12 bg-white rounded-2xl border border-slate-200 text-xs text-slate-400">등록된 내역이 없습니다.</div>'}</div>`}</main>`;
 }
 
 function usersHtml() {
@@ -632,7 +632,7 @@ window.savePraise = function () {
   if (!target || !content) { alert("칭찬할 분과 내용을 입력해 주세요."); return; }
   var u = state.currentUser, id = state.praiseEdit || "pr_" + Date.now() + "_" + Math.floor(Math.random() * 1000);
   var old = PRAISES.find(function (x) { return x.id === id; });
-  var n = { id: id, authorUid: old ? old.authorUid : u.uid, authorName: old ? old.authorName : u.name, authorPart: old ? old.authorPart : (u.part || "현장"),
+  var n = { id: id, authorUid: old ? old.authorUid : u.uid,
     target: target, content: content, createdAt: old ? old.createdAt : Date.now(),
     dateStr: old ? String(old.dateStr).replace(" (수정됨)", "") + " (수정됨)" : stamp() };
   PRAISES = [n].concat(PRAISES.filter(function (x) { return x.id !== id; })).sort(function (a, b) { return b.createdAt - a.createdAt; });
@@ -650,10 +650,10 @@ window.deletePraise = function (id) {
   PRAISES = PRAISES.filter(function (x) { return x.id !== id; });
   dbw("DELETE", "praises/" + id); renderApp();
 };
-function praiseHtml(u) {
+function praiseBody(u) {
   var isAdmin = u.role === "admin", ed = !!state.praiseEdit;
-  return `<main class="p-4 space-y-3 flex-1"><div class="${CARD} space-y-2.5"><h2 class="text-sm font-bold text-pink-700">칭찬합시다</h2>
-    <p class="text-xs text-slate-500">동료의 좋은 점, 고마웠던 일을 남겨 주세요. 모든 직원이 볼 수 있습니다.</p>
+  return `<div class="${CARD} space-y-2.5"><h2 class="text-sm font-bold text-pink-700">칭찬합시다</h2>
+    <p class="text-xs text-slate-500">동료의 좋은 점, 고마웠던 일을 남겨 주세요. 모든 직원이 볼 수 있고, 작성자는 표시되지 않습니다(익명).</p>
     <input type="text" value="${esc(state.pT)}" oninput="state.pT=this.value" placeholder="칭찬할 분 (이름, 파트)" class="${INP}" />
     <textarea rows="4" oninput="state.pC=this.value" placeholder="칭찬 내용을 적어 주세요." class="${INP}">${esc(state.pC)}</textarea>
     <div class="grid ${ed ? "grid-cols-2" : "grid-cols-1"} gap-2">${ed ? '<button type="button" onclick="cancelPraise()" class="py-3 rounded-xl bg-slate-100 text-xs font-bold">취소</button>' : ""}<button type="button" onclick="savePraise()" class="${BTN}">${ed ? "수정 저장" : "칭찬 등록"}</button></div></div>
@@ -661,8 +661,8 @@ function praiseHtml(u) {
       var mine = x.authorUid === u.uid;
       return `<div class="${CARD} space-y-1.5"><div class="flex justify-between items-center"><span class="text-xs font-bold text-pink-700">${esc(x.target)} 님께</span><span class="text-[10px] text-slate-400">${esc(x.dateStr)}</span></div>
       <p class="text-sm text-slate-800 whitespace-pre-line">${esc(x.content)}</p>
-      <div class="flex justify-between items-center text-[11px] text-slate-400"><span>${esc(x.authorName)} (${esc(x.authorPart)})</span><span class="flex gap-1.5">${mine ? `<button type="button" onclick="editPraise('${x.id}')" class="font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">수정</button>` : ""}${mine || isAdmin ? `<button type="button" onclick="deletePraise('${x.id}')" class="font-bold px-2 py-0.5 rounded bg-red-50 text-red-600">삭제</button>` : ""}</span></div></div>`;
-    }).join("") || '<div class="text-center py-10 text-xs text-slate-400">아직 칭찬이 없습니다. 첫 칭찬을 남겨 보세요.</div>'}</main>`;
+      <div class="flex justify-between items-center text-[11px] text-slate-400"><span>${mine ? "내가 쓴 글 (다른 사람에게는 익명)" : "익명"}</span><span class="flex gap-1.5">${mine ? `<button type="button" onclick="editPraise('${x.id}')" class="font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">수정</button>` : ""}${mine || isAdmin ? `<button type="button" onclick="deletePraise('${x.id}')" class="font-bold px-2 py-0.5 rounded bg-red-50 text-red-600">삭제</button>` : ""}</span></div></div>`;
+    }).join("") || '<div class="text-center py-10 text-xs text-slate-400">아직 칭찬이 없습니다. 첫 칭찬을 남겨 보세요.</div>'}`;
 }
 
 window.openMsg = function (id) {
@@ -737,12 +737,11 @@ function renderApp() {
     <p class="text-xs text-slate-500 mb-4">작성자 정보(${esc(u.name)} · ${esc(u.id)})는 파트장 및 관리자에게 확인됩니다.</p>${formHtml()}
     <button type="button" onclick="doCreatePost()" class="${BTN} mt-4">접수 등록하기</button></div></main>`;
   else if (state.tab === "msg") h += msgHtml(u);
-  else if (state.tab === "praise") h += praiseHtml(u);
   else if (state.tab === "cal" && isMgr) h += calHtml(u);
   else if (state.tab === "users" && (isAdmin || u.role === "assignee")) h += usersHtml();
   else h += listHtml(u, posts, isMgr);
   var unread = MSGS.filter(function (m) { return !m.readAt; }).length;
-  var tabs = [["list", "목록"], ["write", "글쓰기"], ["praise", "칭찬"], ["msg", "쪽지" + (unread ? "(" + unread + ")" : "")]];
+  var tabs = [["list", "목록"], ["write", "글쓰기"], ["msg", "쪽지" + (unread ? "(" + unread + ")" : "")]];
   if (isMgr) tabs.push(["cal", "달력"]);
   if (isAdmin || u.role === "assignee") tabs.push(["users", "인원"]);
   h += `<nav class="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white border-t border-slate-200 grid grid-cols-${tabs.length} py-2.5 px-1 z-20">${tabs.map(function (t) { return `<button type="button" onclick="setTab('${t[0]}')" class="text-xs font-bold ${state.tab === t[0] ? "text-blue-900" : "text-slate-400"}">${t[1]}</button>`; }).join("")}</nav></div>`;
@@ -756,4 +755,3 @@ if (window.caches) caches.keys().then(function (ks) { ks.forEach(function (k) { 
 </script>
 </body>
 </html>
-
