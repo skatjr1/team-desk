@@ -24,7 +24,8 @@
 <script>
 // ===== 설정: Firebase 콘솔에서 복사해 큰따옴표 안에 넣으세요 =====
 const FIREBASE_DB_URL = "https://a2pt-6e462-default-rtdb.asia-southeast1.firebasedatabase.app";   // 예: https://xxxx-default-rtdb.asia-southeast1.firebasedatabase.app (끝에 / 없이)
-const FIREBASE_API_KEY = "AIzaSyBPflthr-7mVj4ETWJbNQGzATI0XVasA9s";  // 프로젝트 설정 > 일반 > 웹 API 키
+const FIREBASE_API_KEY = "AIzaSyBPflthr-7mVj4ETWJbNQGzATI0XVasA9s
+";  // 프로젝트 설정 > 일반 > 웹 API 키
 // ================================================================
 
 const ROLE_LABELS = { user: "일반 직원", leader: "파트장", assignee: "팀장·차장", admin: "전체 관리자" };
@@ -35,7 +36,7 @@ const CATS = ["애로사항", "업무 개선 건의", "연차 신청", "고충 �
 const LEAVE_TYPES = ["연차 (종일)", "경조사·병가"];
 const INP = "w-full text-sm border border-slate-200 rounded-xl p-2.5 bg-white";
 const BTN = "w-full bg-blue-900 text-white font-bold py-3 rounded-xl text-sm shadow-sm";
-const APP_VER = "v18";
+const APP_VER = "v21";
 const CARD = "bg-white p-4 rounded-2xl border border-slate-200 shadow-sm";
 const LBL = "block text-xs font-bold text-slate-700 mb-1";
 function lvDates(lv) {
@@ -158,6 +159,16 @@ function setMsgs(s) {
 }
 function loadPraises() { return db("GET", "praises", undefined, "orderBy=%22createdAt%22&limitToLast=30").then(setPraises).catch(function () {}); }
 function loadNotices() { return db("GET", "notices", undefined, "orderBy=%22createdAt%22&limitToLast=5").then(setNotices).catch(function () {}); }
+function refreshMe() {
+  if (!tok || !state.currentUser) return;
+  db("GET", "users/" + tok.uid).then(function (me) {
+    var c = state.currentUser;
+    if (!me || !c) return;
+    if (me.role !== c.role || me.part !== c.part || me.title !== c.title || me.canNotice !== c.canNotice) {
+      state.currentUser = Object.assign({ uid: tok.uid }, me); startStreams(); renderApp();
+    }
+  }).catch(function () {});
+}
 function startStreams() {
   stopStreams();
   var u = state.currentUser;
@@ -179,7 +190,7 @@ function startStreams() {
     if (u.role === "admin" || u.role === "assignee") streams.push(stream("posts", query, function (s) { stores[i] = s; mergePosts(stores); }));
   });
   {
-    var poll = function () { if (!document.hidden) { if (u.role !== "admin" && u.role !== "assignee") queries.forEach(function (query, i) { load(query, i); }); loadNotices(); loadPraises(); loadMsgs(); } };
+    var poll = function () { if (!document.hidden) { if (u.role !== "admin" && u.role !== "assignee") queries.forEach(function (query, i) { load(query, i); }); loadNotices(); loadPraises(); loadMsgs(); refreshMe(); } };
     var pt = setInterval(poll, 60000);
     document.addEventListener("visibilitychange", poll);
     streams.push({ stop: function () { clearInterval(pt); document.removeEventListener("visibilitychange", poll); } });
@@ -194,7 +205,7 @@ function startStreams() {
 async function startSession() {
   var me = await db("GET", "users/" + tok.uid);
   booting = false;
-  if (!me) { clearTok(); alert("가입 정보가 없는 계정입니다. 관리자에게 문의하세요."); renderApp(); return; }
+  if (!me) { clearTok(); state.authMode = "signup"; alert("가입이 끝나지 않은 계정입니다. 같은 사번·비밀번호로 [가입 완료]를 다시 진행해 주세요. (가입 코드가 필요합니다)"); renderApp(); return; }
   state.currentUser = Object.assign({ uid: tok.uid }, me);
   state.tab = "list"; state.selectedPostId = null; state.editingPostId = null;
   USERS = [state.currentUser]; POSTS = [];
@@ -289,8 +300,10 @@ window.doSignup = async function () {
     try { saveTok(await authCall("signInWithPassword", body)); }
     catch (e2) { alert("이미 가입된 사번입니다. 비밀번호를 아는 경우 로그인하고, 모르면 관리자에게 계정 삭제를 요청하세요."); return; }
   }
-  try { await db("PUT", "users/" + tok.uid, { id: id, name: name, part: part, role: "user", title: "일반 직원", code: code, createdAt: Date.now() }); }
-  catch (e) { clearTok(); alert("가입 코드가 틀렸거나 이미 가입된 사번입니다."); return; }
+  try {
+    if (await db("GET", "users/" + tok.uid)) { clearTok(); alert("이미 가입된 사번입니다. 로그인해 주세요."); return; }
+    await db("PUT", "users/" + tok.uid, { id: id, name: name, part: part, role: "user", title: "일반 직원", code: code, createdAt: Date.now() });
+  } catch (e) { clearTok(); alert("가입 정보를 저장하지 못했습니다. 가입 코드를 다시 확인해 주세요. 계속 안 되면 관리자에게 알려 주세요. (" + e.message + ")"); return; }
   clearTok();
   alert("가입이 완료되었습니다! 로그인해 주세요.");
   state.authMode = "login"; renderApp();
@@ -309,13 +322,22 @@ window.changeUserRole = function (id, key) {
   saveUsers(USERS.map(function (m) { return String(m.id) !== String(id) ? m : Object.assign({}, m, { role: role, title: title }); }));
   renderApp();
 };
+window.saveSignupCode = function () {
+  var el = document.getElementById("scInput"), v = (el ? el.value : "").trim();
+  if (v.length < 4) { alert("가입 코드는 4자 이상으로 입력해 주세요."); return; }
+  if (!confirm("가입 코드를 [" + v + "](으)로 저장할까요? 이후 가입하는 직원은 이 코드를 입력해야 합니다.")) return;
+  db("PUT", "config/signupCode", v).then(function () { alert("저장되었습니다. 직원들에게 새 코드를 알려 주세요."); if (el) el.value = ""; })
+    .catch(function (e) { alert("저장 실패 (" + e.message + "). 보안 규칙을 최신 파일로 게시했는지 확인해 주세요."); });
+};
 window.setUserPart = function (v) { state.userPart = v; renderApp(); };
 window.toggleNoticePerm = function (id, on) {
   saveUsers(USERS.map(function (m) { return String(m.id) !== String(id) ? m : Object.assign({}, m, { canNotice: on }); }));
   renderApp();
 };
 window.changeUserPart = function (id, part) {
-  var val = (part || "").trim() || "현장";
+  var val = (part || "").trim() || "현장", u = USERS.find(function (m) { return String(m.id) === String(id); });
+  if (!u || u.part === val) { renderApp(); return; }
+  if (!confirm(u.name + "(" + id + ")의 소속을 [" + (u.part || "없음") + "] → [" + val + "]로 변경할까요?")) { renderApp(); return; }
   saveUsers(USERS.map(function (m) { return String(m.id) !== String(id) ? m : Object.assign({}, m, { part: val }); }));
   renderApp();
 };
@@ -535,20 +557,23 @@ function listHtml(u, posts, isMgr) {
 }
 
 function usersHtml() {
-  var fp = state.userPart, list = USERS.filter(function (m) { return fp === "전체" || m.part === fp; });
-  return `<main class="p-4 space-y-3 flex-1"><div class="${CARD} space-y-2"><h2 class="text-sm font-bold">가입 인원 및 권한 관리 (${list.length}/${USERS.length}명)</h2>
-    <p class="text-xs text-slate-500">파트·권한·공지 작성 권한을 지정합니다. 변경 후 해당 직원은 다시 로그인해야 적용됩니다.</p>
+  var full = state.currentUser.role === "admin", fp = state.userPart, list = USERS.filter(function (m) { return fp === "전체" || m.part === fp; });
+  return `<main class="p-4 space-y-3 flex-1">${full ? `<div class="${CARD} space-y-2"><h3 class="text-sm font-bold">가입 코드 설정</h3>
+    <p class="text-xs text-slate-500">새로 가입하는 직원이 입력해야 하는 코드입니다. 보안상 현재 값은 표시되지 않으며, 저장하면 새 값으로 바뀝니다.</p>
+    <input id="scInput" type="text" placeholder="새 가입 코드 (영문+숫자, 4자 이상)" class="${INP}" />
+    <button type="button" onclick="saveSignupCode()" class="${BTN}">가입 코드 저장</button></div>` : ""}<div class="${CARD} space-y-2"><h2 class="text-sm font-bold">가입 인원 및 권한 관리 (${list.length}/${USERS.length}명)</h2>
+    <p class="text-xs text-slate-500">${full ? "파트·권한·공지 작성 권한을 지정합니다." : "소속 파트를 변경할 수 있습니다."} 변경 내용은 해당 직원 화면에 최대 1분 안에 적용됩니다.</p>
     <select onchange="setUserPart(this.value)" class="${INP} text-xs">${opts(["전체"].concat(PARTS), fp)}</select></div>
     ${list.map(function (m) {
       var key = m.role === "leader" && m.title === "매니저" ? "manager" : m.role;
       return `<div class="${CARD} space-y-2.5"><div class="flex justify-between items-center"><div><span class="text-sm font-bold">${esc(m.name)}</span><span class="text-xs text-slate-500 ml-1">(${esc(m.id)})</span></div>
         <div class="flex items-center gap-1.5"><span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-900">${esc(m.title || ROLE_LABELS[m.role])}</span>
-        <button type="button" onclick="deleteUserAccount('${esc(m.id)}')" class="text-[11px] font-bold px-2 py-0.5 rounded bg-red-50 text-red-600">삭제</button></div></div>
+        <button type="button" onclick="deleteUserAccount('${esc(m.id)}')" class="${full ? "" : "hidden "}text-[11px] font-bold px-2 py-0.5 rounded bg-red-50 text-red-600">삭제</button></div></div>
         <div class="grid grid-cols-2 gap-2">
           <div><label class="block text-[10px] text-slate-400 mb-0.5">소속 파트</label><select onchange="changeUserPart('${esc(m.id)}',this.value)" class="w-full text-xs border border-slate-200 rounded-lg px-2 py-1.5 bg-slate-50">${opts(PARTS.indexOf(m.part) < 0 ? PARTS.concat([m.part || ""]) : PARTS, m.part)}</select></div>
-          <div><label class="block text-[10px] text-slate-400 mb-0.5">권한 등급</label><select onchange="changeUserRole('${esc(m.id)}',this.value)" class="w-full text-xs border border-slate-200 rounded-lg px-2 py-1.5 bg-slate-50">${ROLE_OPTS.map(function (r) { return `<option value="${r[0]}" ${key === r[0] ? "selected" : ""}>${r[1]}</option>`; }).join("")}</select></div>
+          <div><label class="block text-[10px] text-slate-400 mb-0.5">권한 등급</label><select ${full ? "" : "disabled"} onchange="changeUserRole('${esc(m.id)}',this.value)" class="w-full text-xs border border-slate-200 rounded-lg px-2 py-1.5 bg-slate-50">${ROLE_OPTS.map(function (r) { return `<option value="${r[0]}" ${key === r[0] ? "selected" : ""}>${r[1]}</option>`; }).join("")}</select></div>
         </div>
-        <label class="flex items-center gap-2 text-xs text-slate-700"><input type="checkbox" ${m.canNotice ? "checked" : ""} onchange="toggleNoticePerm('${esc(m.id)}',this.checked)" /> 공지 작성 권한</label></div>`;
+        <label class="${full ? "" : "hidden "}flex items-center gap-2 text-xs text-slate-700"><input type="checkbox" ${m.canNotice ? "checked" : ""} onchange="toggleNoticePerm('${esc(m.id)}',this.checked)" /> 공지 작성 권한</label></div>`;
     }).join("")}</main>`;
 }
 
@@ -715,12 +740,12 @@ function renderApp() {
   else if (state.tab === "msg") h += msgHtml(u);
   else if (state.tab === "praise") h += praiseHtml(u);
   else if (state.tab === "cal" && isMgr) h += calHtml(u);
-  else if (state.tab === "users" && isAdmin) h += usersHtml();
+  else if (state.tab === "users" && (isAdmin || u.role === "assignee")) h += usersHtml();
   else h += listHtml(u, posts, isMgr);
   var unread = MSGS.filter(function (m) { return !m.readAt; }).length;
   var tabs = [["list", "목록"], ["write", "글쓰기"], ["praise", "칭찬"], ["msg", "쪽지" + (unread ? "(" + unread + ")" : "")]];
   if (isMgr) tabs.push(["cal", "달력"]);
-  if (isAdmin) tabs.push(["users", "인원"]);
+  if (isAdmin || u.role === "assignee") tabs.push(["users", "인원"]);
   h += `<nav class="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white border-t border-slate-200 grid grid-cols-${tabs.length} py-2.5 px-1 z-20">${tabs.map(function (t) { return `<button type="button" onclick="setTab('${t[0]}')" class="text-xs font-bold ${state.tab === t[0] ? "text-blue-900" : "text-slate-400"}">${t[1]}</button>`; }).join("")}</nav></div>`;
   root.innerHTML = h;
 }
@@ -732,3 +757,4 @@ if (window.caches) caches.keys().then(function (ks) { ks.forEach(function (k) { 
 </script>
 </body>
 </html>
+
