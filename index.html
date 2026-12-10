@@ -27,15 +27,17 @@ const FIREBASE_DB_URL = "https://a2pt-6e462-default-rtdb.asia-southeast1.firebas
 const FIREBASE_API_KEY = "AIzaSyBPflthr-7mVj4ETWJbNQGzATI0XVasA9s";  // 프로젝트 설정 > 일반 > 웹 API 키
 // ================================================================
 
-const ROLE_LABELS = { user: "일반 직원", leader: "파트장", assignee: "팀장·차장", admin: "전체 관리자" };
-const ROLE_OPTS = [["user", "일반 직원"], ["manager", "매니저"], ["leader", "파트장"], ["assignee", "팀장·차장"], ["admin", "전체 관리자"]];
+const ROLE_LABELS = { user: "일반 직원", leader: "파트장", assignee: "팀장·차장", manager: "매니저", admin: "전체 관리자" };
+const ROLE_OPTS = [["user", "일반 직원"], ["manager", "매니저"], ["leader", "파트장"], ["deputy", "차장"], ["teamlead", "팀장"], ["admin", "전체 관리자"]];
+const ROLE_MAP = { user: { role: "user", title: "일반 직원" }, manager: { role: "manager", title: "매니저" }, leader: { role: "leader", title: "파트장" }, deputy: { role: "assignee", title: "차장" }, teamlead: { role: "assignee", title: "팀장" }, admin: { role: "admin", title: "전체 관리자" } };
+function selKeyOf(m) { if (m.role === "manager" || (m.role === "leader" && m.title === "매니저")) return "manager"; if (m.role === "assignee") return m.title === "차장" ? "deputy" : "teamlead"; return m.role; }
 const PARTS = ["1파트", "2파트", "3파트", "4파트", "5파트", "6파트", "기동타격대", "팀장·차장"];  // 파트 목록: 여기서 수정
 const ASSIGNEES = ["미지정", "지정관리자 (20262222)", "관리자 (120150)"];
 const CATS = ["애로사항", "업무 개선 건의", "연차 신청", "고충 및 불편사항"];
 const LEAVE_TYPES = ["연차 (종일)", "경조사·병가"];
 const INP = "w-full text-sm border border-slate-200 rounded-xl p-2.5 bg-white";
 const BTN = "w-full bg-blue-900 text-white font-bold py-3 rounded-xl text-sm shadow-sm";
-const APP_VER = "v23";
+const APP_VER = "v24";
 const CARD = "bg-white p-4 rounded-2xl border border-slate-200 shadow-sm";
 const LBL = "block text-xs font-bold text-slate-700 mb-1";
 function lvDates(lv) {
@@ -48,10 +50,10 @@ function lvDates(lv) {
 function lvLabel(lv) { var d = lvDates(lv); return d.slice(0, 3).map(md).join(" · ") + (d.length > 3 ? " 외 " + (d.length - 3) + "일" : ""); }
 function md(d) { var x = String(d).split("-"); return x.length === 3 ? Number(x[1]) + "/" + Number(x[2]) : d; }
 
-var USERS = [], POSTS = [], NOTICES = [], PRAISES = [], MSGS = [], streams = [];
+var USERS = [], POSTS = [], NOTICES = [], PRAISES = [], MSGS = [], SENT = [], streams = [];
 var tok = JSON.parse(localStorage.getItem("td_tok") || "null");
 var booting = !!tok;
-const state = { netErr: "", noticeForm: null, noticeOpen: null, userPart: "전체", mTarget: "ALL", mPart: "전체", mSel: {}, mT: "", mC: "", msgOpen: null, pT: "", pC: "", praiseEdit: null, calMonth: new Date().getFullYear() + "-" + String(new Date().getMonth() + 1).padStart(2, "0"), calSel: null, calPart: "전체", currentUser: null, authMode: "login", tab: "list", filterCat: "전체", selectedPostId: null, editingPostId: null };
+const state = { netErr: "", noticeForm: null, mView: "in", noticeOpen: null, userPart: "전체", mTarget: "ALL", mPart: "전체", mSel: {}, mT: "", mC: "", msgOpen: null, pT: "", pC: "", praiseEdit: null, calMonth: new Date().getFullYear() + "-" + String(new Date().getMonth() + 1).padStart(2, "0"), calSel: null, calPart: "전체", currentUser: null, authMode: "login", tab: "list", filterCat: "전체", selectedPostId: null, editingPostId: null };
 
 // ---------- 로그인/DB 통신 ----------
 function idToEmail(id) { return String(id).trim().toLowerCase() + "@team-desk.local"; }
@@ -152,10 +154,16 @@ function setPraises(s) {
   safeRender();
 }
 function setMsgs(s) {
-  MSGS = Object.keys(s || {}).map(function (k) { return s[k]; }).filter(function (n) { return n && n.title; })
+  MSGS = Object.keys(s || {}).map(function (k) { return s[k]; }).filter(function (n) { return n && n.title && !n.delTo; })
     .sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
   safeRender();
 }
+function setSent(s) {
+  SENT = Object.keys(s || {}).map(function (k) { return s[k]; }).filter(function (n) { return n && n.title && !n.delFrom; })
+    .sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
+  safeRender();
+}
+var migrated = {};
 function loadPraises() { return db("GET", "praises", undefined, "orderBy=%22createdAt%22&limitToLast=30").then(setPraises).catch(function () {}); }
 function loadNotices() { return db("GET", "notices", undefined, "orderBy=%22createdAt%22&limitToLast=5").then(setNotices).catch(function () {}); }
 function refreshMe() {
@@ -174,11 +182,16 @@ function startStreams() {
   function q(k, v) { return "orderBy=" + encodeURIComponent(JSON.stringify(k)) + "&equalTo=" + encodeURIComponent(JSON.stringify(v)); }
   var queries = [];
   if (u.role === "admin" || u.role === "assignee") queries.push("");
-  else { queries.push(q("authorUid", u.uid)); if (u.role === "leader") queries.push(q("authorPart", u.part)); }
+  else { queries.push(q("authorUid", u.uid)); if (u.role === "leader") queries.push(q("authorPart", u.part)); if (u.role === "manager") queries.push(q("assigneeUid", u.uid)); }
   loadNotices(); loadPraises();
   var mq = q("toUid", u.uid);
   function loadMsgs() { return db("GET", "messages", undefined, mq).then(setMsgs).catch(function () {}); }
   loadMsgs();
+  var canSend = ["admin", "assignee", "leader"].indexOf(u.role) >= 0, sq = q("fromUid", u.uid);
+  function loadSent() { return db("GET", "messages", undefined, sq).then(setSent).catch(function () {}); }
+  function loadPartUsers() { return db("GET", "users", undefined, q("part", u.part)).then(function (s) { USERS = Object.keys(s || {}).map(function (k) { return Object.assign({ uid: k }, s[k]); }); safeRender(); }).catch(function () {}); }
+  if (canSend) loadSent();
+  if (u.role === "leader") loadPartUsers();
   var stores = [];
   function load(query, i) {
     return db("GET", "posts", undefined, query).then(function (s) { stores[i] = s || {}; state.netErr = ""; mergePosts(stores); })
@@ -189,7 +202,7 @@ function startStreams() {
     if (u.role === "admin" || u.role === "assignee") streams.push(stream("posts", query, function (s) { stores[i] = s; mergePosts(stores); }));
   });
   {
-    var poll = function () { if (!document.hidden) { if (u.role !== "admin" && u.role !== "assignee") queries.forEach(function (query, i) { load(query, i); }); loadNotices(); loadPraises(); loadMsgs(); refreshMe(); } };
+    var poll = function () { if (!document.hidden) { if (u.role !== "admin" && u.role !== "assignee") queries.forEach(function (query, i) { load(query, i); }); loadNotices(); loadPraises(); loadMsgs(); if (canSend) loadSent(); if (u.role === "leader") loadPartUsers(); refreshMe(); } };
     var pt = setInterval(poll, 60000);
     document.addEventListener("visibilitychange", poll);
     streams.push({ stop: function () { clearInterval(pt); document.removeEventListener("visibilitychange", poll); } });
@@ -197,6 +210,7 @@ function startStreams() {
   if (u.role === "admin" || u.role === "assignee") {
     streams.push(stream("users", "", function (s) {
       USERS = Object.keys(s).map(function (k) { return Object.assign({ uid: k }, s[k]); });
+      if (u.role === "admin") USERS.forEach(function (m) { if (m.role === "leader" && m.title === "매니저" && !migrated[m.uid]) { migrated[m.uid] = 1; m.role = "manager"; dbw("PATCH", "users/" + m.uid, { role: "manager" }); } });
       safeRender();
     }));
   }
@@ -309,7 +323,7 @@ window.doSignup = async function () {
   setTimeout(function () { var el = document.getElementById("loginId"); if (el) el.value = id; }, 30);
 };
 window.doLogout = function () {
-  stopStreams(); clearTok(); USERS = []; POSTS = []; NOTICES = []; PRAISES = []; MSGS = []; state.pT = ""; state.pC = ""; state.praiseEdit = null;
+  stopStreams(); clearTok(); USERS = []; POSTS = []; NOTICES = []; PRAISES = []; MSGS = []; SENT = []; state.pT = ""; state.pC = ""; state.praiseEdit = null;
   state.currentUser = null; state.selectedPostId = null; state.editingPostId = null; state.tab = "list"; state.netErr = "";
   renderApp();
 };
@@ -317,8 +331,8 @@ window.doLogout = function () {
 // ---------- 관리자: 인원 관리 ----------
 window.changeUserRole = function (id, key) {
   if (String(id) === String(state.currentUser.id) && key !== "admin") { alert("본인의 관리자 권한은 낮출 수 없습니다."); renderApp(); return; }
-  var role = key === "manager" ? "leader" : key, title = key === "manager" ? "매니저" : ROLE_LABELS[key];
-  saveUsers(USERS.map(function (m) { return String(m.id) !== String(id) ? m : Object.assign({}, m, { role: role, title: title }); }));
+  var r = ROLE_MAP[key]; if (!r) return;
+  saveUsers(USERS.map(function (m) { return String(m.id) !== String(id) ? m : Object.assign({}, m, { role: r.role, title: r.title }); }));
   renderApp();
 };
 window.saveSignupCode = function () {
@@ -412,6 +426,7 @@ function visiblePosts() {
   return POSTS.filter(function (p) {
     if (u.role === "admin" || u.role === "assignee") return true;
     if (u.role === "leader") return p.authorPart === u.part || String(p.authorId) === String(u.id);
+    if (u.role === "manager") return String(p.authorId) === String(u.id) || p.assigneeUid === u.uid;
     return String(p.authorId) === String(u.id);
   });
 }
@@ -461,12 +476,24 @@ function formHtml(p) {
   </div>`;
 }
 
+window.assignManager = function (id, uid) {
+  var m = USERS.find(function (x) { return x.uid === uid; });
+  savePosts(POSTS.map(function (p) { return p.id !== id ? p : Object.assign({}, p, { assigneeUid: uid || "", assignee: m ? m.name + " (매니저)" : "미지정" }); }));
+  renderApp();
+};
+function assignBox(u, p) {
+  var staff = ["leader", "assignee", "admin"].indexOf(u.role) >= 0, cls = "w-full text-xs border border-slate-200 rounded-lg p-2 bg-slate-50";
+  if (!staff) return '<div class="text-[11px] text-slate-500 self-end pb-2">나에게 배정된 글입니다.</div>';
+  if (p.category === "연차 신청") return '<div class="text-[11px] text-slate-500 self-end pb-2">연차 신청은 파트장 이상이 처리합니다.</div>';
+  var mg = USERS.filter(function (x) { return x.role === "manager" && x.part === p.authorPart; });
+  return `<div><label class="block text-[11px] text-slate-500 mb-1">답변 지정 (매니저)</label><select onchange="assignManager('${p.id}',this.value)" class="${cls}"><option value="">미지정</option>${mg.map(function (x) { return `<option value="${x.uid}" ${p.assigneeUid === x.uid ? "selected" : ""}>${esc(x.name)} (${esc(x.id)})</option>`; }).join("")}</select></div>`;
+}
 function detailHtml(u, p, isMgr) {
   var isAuthor = String(p.authorId) === String(u.id), editing = state.editingPostId === p.id, lv = p.leaveInfo, cm = p.comments || [];
   var h = `<main class="p-4 space-y-4 flex-1"><div class="flex justify-between items-center">
     <button type="button" onclick="openPost(null)" class="text-xs font-bold text-blue-900">← 목록으로 돌아가기</button><div class="flex gap-1.5">
     ${isAuthor && !editing && !(p.category === "연차 신청" && p.status === "처리완료") ? `<button type="button" onclick="startEditPost('${p.id}')" class="text-xs font-bold px-3 py-1.5 rounded-lg bg-slate-200">수정</button>` : ""}
-    ${isAuthor || isMgr ? `<button type="button" onclick="deletePostItem('${p.id}')" class="text-xs font-bold px-3 py-1.5 rounded-lg bg-red-100 text-red-700">삭제</button>` : ""}
+    ${isAuthor || ["leader", "assignee", "admin"].indexOf(u.role) >= 0 ? `<button type="button" onclick="deletePostItem('${p.id}')" class="text-xs font-bold px-3 py-1.5 rounded-lg bg-red-100 text-red-700">삭제</button>` : ""}
     </div></div>`;
   if (editing) {
     h += `<div class="${CARD} border-blue-300 space-y-3"><h2 class="text-sm font-bold text-blue-900">게시글 수정</h2>${formHtml(p)}
@@ -486,7 +513,7 @@ function detailHtml(u, p, isMgr) {
     h += `<div class="${CARD} border-blue-200 space-y-3"><h3 class="text-xs font-bold text-blue-900">관리자 · 파트장 처리 패널</h3>
       <div class="grid grid-cols-2 gap-2">
         <div><label class="block text-[11px] text-slate-500 mb-1">진행 상태</label><select onchange="updatePostField('${p.id}','status',this.value)" class="w-full text-xs border border-slate-200 rounded-lg p-2 bg-slate-50">${opts(["접수대기", "검토중", "조정요청", "처리완료"], p.status)}</select></div>
-        <div><label class="block text-[11px] text-slate-500 mb-1">지정 담당자</label><select onchange="updatePostField('${p.id}','assignee',this.value)" class="w-full text-xs border border-slate-200 rounded-lg p-2 bg-slate-50">${opts(ASSIGNEES, p.assignee)}</select></div>
+        ${assignBox(u, p)}
       </div>
       <div><label class="block text-[11px] text-slate-500 mb-1">공식 답변 / 처리 결과</label>
       <textarea id="officialReplyInput" rows="3" placeholder="처리 결과나 연차 승인 여부를 입력하세요." class="w-full text-xs border border-slate-200 rounded-xl p-2.5">${esc(p.officialReply || "")}</textarea>
@@ -545,13 +572,13 @@ function listHtml(u, posts, isMgr) {
   var list = state.filterCat === "전체" ? posts : posts.filter(function (p) { return p.category === state.filterCat; });
   return `<main class="p-4 space-y-3 flex-1">${noticeHtml(u)}${adj ? '<div class="bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold p-3 rounded-xl">연차 일정 조정 요청이 있습니다. 해당 글을 열어 [수정]에서 희망일을 조정해 주세요.</div>' : ""}<div class="flex gap-1.5 overflow-x-auto pb-1">
     ${cats.map(function (c) { return `<button type="button" onclick="setFilterCat('${c}')" class="px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap ${state.filterCat === c ? (c === "칭찬" ? "bg-pink-600 text-white" : "bg-blue-900 text-white") : "bg-white text-slate-600 border border-slate-200"}">${c}</button>`; }).join("")}</div>
-    ${state.filterCat === "칭찬" ? praiseBody(u) : `<div class="text-[11px] text-slate-500 px-1 flex justify-between"><span>열람 가능 문서: <strong>${list.length}건</strong></span><span>${u.role === "user" ? "본인 작성글만 표시됨" : "권한 범위 내 작성자 표시됨"}</span></div>
+    ${state.filterCat === "칭찬" ? praiseBody(u) : `<div class="text-[11px] text-slate-500 px-1 flex justify-between"><span>열람 가능 문서: <strong>${list.length}건</strong></span><span>${u.role === "user" ? "본인 작성글만 표시됨" : u.role === "manager" ? "본인 글 + 배정받은 글" : "권한 범위 내 작성자 표시됨"}</span></div>
     <div class="space-y-2.5">${list.map(function (p) {
       return `<div onclick="openPost('${p.id}')" class="${CARD} cursor-pointer space-y-2">
         <div class="flex justify-between items-center"><span class="text-[11px] font-bold text-blue-800 bg-blue-50 px-2 py-0.5 rounded-md">${esc(p.category)}</span><span class="text-[11px] font-bold px-2 py-0.5 rounded-full ${badge(p.status)}">${esc(p.status)}</span></div>
         <h3 class="text-sm font-bold line-clamp-1">${esc(p.title)}</h3>
         ${p.leaveInfo ? `<p class="text-xs text-amber-800 font-medium">연차: ${esc(p.leaveInfo.type)} (${esc(lvLabel(p.leaveInfo) || "날짜미정")})</p>` : ""}
-        <div class="flex justify-between items-center text-[11px] text-slate-400 pt-1 border-t border-slate-100"><span>${isMgr ? `작성자: <strong class="text-slate-600">${esc(p.authorName)}(${esc(p.authorPart)})</strong>` : "비공개 접수"}</span><span>${esc(p.dateStr)}</span></div></div>`;
+        <div class="flex justify-between items-center text-[11px] text-slate-400 pt-1 border-t border-slate-100"><span>${isMgr || (u.role === "manager" && String(p.authorId) !== String(u.id)) ? `작성자: <strong class="text-slate-600">${esc(p.authorName)}(${esc(p.authorPart)})</strong>` : "비공개 접수"}</span><span>${esc(p.dateStr)}</span></div></div>`;
     }).join("") || '<div class="text-center py-12 bg-white rounded-2xl border border-slate-200 text-xs text-slate-400">등록된 내역이 없습니다.</div>'}</div>`}</main>`;
 }
 
@@ -564,7 +591,7 @@ function usersHtml() {
     <p class="text-xs text-slate-500">${full ? "파트·권한·공지 작성 권한을 지정합니다." : "소속 파트를 변경할 수 있습니다."} 변경 내용은 해당 직원 화면에 최대 1분 안에 적용됩니다.</p>
     <select onchange="setUserPart(this.value)" class="${INP} text-xs">${opts(["전체"].concat(PARTS), fp)}</select></div>
     ${list.map(function (m) {
-      var key = m.role === "leader" && m.title === "매니저" ? "manager" : m.role;
+      var key = selKeyOf(m);
       return `<div class="${CARD} space-y-2.5"><div class="flex justify-between items-center"><div><span class="text-sm font-bold">${esc(m.name)}</span><span class="text-xs text-slate-500 ml-1">(${esc(m.id)})</span></div>
         <div class="flex items-center gap-1.5"><span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-900">${esc(m.title || ROLE_LABELS[m.role])}</span>
         <button type="button" onclick="deleteUserAccount('${esc(m.id)}')" class="${full ? "" : "hidden "}text-[11px] font-bold px-2 py-0.5 rounded bg-red-50 text-red-600">삭제</button></div></div>
@@ -673,7 +700,15 @@ window.openMsg = function (id) {
 };
 window.deleteMsg = function (id) {
   if (!confirm("이 쪽지를 삭제할까요?")) return;
-  MSGS = MSGS.filter(function (m) { return m.id !== id; }); dbw("DELETE", "messages/" + id); renderApp();
+  MSGS = MSGS.filter(function (m) { return m.id !== id; }); dbw("PATCH", "messages/" + id, { delTo: true }); renderApp();
+};
+window.setMView = function (v) { state.mView = v; state.msgOpen = null; renderApp(); };
+window.openSent = function (k) { state.msgOpen = state.msgOpen === k ? null : k; renderApp(); };
+window.deleteSent = function (ts) {
+  if (!confirm("보낸 쪽지함에서 삭제할까요? (받은 사람에게는 그대로 남습니다)")) return;
+  var b = {}; SENT.forEach(function (m) { if (String(m.createdAt) === String(ts)) b[m.id + "/delFrom"] = true; });
+  SENT = SENT.filter(function (m) { return String(m.createdAt) !== String(ts); });
+  dbw("PATCH", "messages", b); renderApp();
 };
 window.setMTarget = function (v) { state.mTarget = v; renderApp(); };
 window.setMPart = function (v) { state.mPart = v; renderApp(); };
@@ -683,6 +718,8 @@ window.sendMsg = function () {
   if (!t || !c) { alert("제목과 내용을 입력해 주세요."); return; }
   var to = USERS.filter(function (x) {
     if (!x.name || x.uid === u.uid) return false;
+    if (u.role === "leader" && x.part !== u.part) return false;
+    if (u.role === "leader" && tg === "ALL") return false;
     if (tg === "ALL") return true;
     if (tg === "PICK") return !!state.mSel[x.uid];
     return x.part === tg.slice(2);
@@ -695,44 +732,61 @@ window.sendMsg = function () {
     batch[id] = { id: id, toUid: x.uid, toName: x.name, toPart: x.part || "", fromUid: u.uid, fromName: u.name + " (" + (u.title || ROLE_LABELS[u.role]) + ")", title: t, content: c, createdAt: now, dateStr: stamp() };
   });
   dbw("PATCH", "messages", batch);
+  SENT = Object.keys(batch).map(function (k) { return batch[k]; }).concat(SENT);
   state.mT = ""; state.mC = ""; state.mSel = {}; renderApp(); alert(to.length + "명에게 보냈습니다.");
 };
 function msgHtml(u) {
-  var h = '<main class="p-4 space-y-3 flex-1">';
-  if (u.role === "admin" || u.role === "assignee") {
-    var parts = PARTS.slice();
-    USERS.forEach(function (x) { if (x.part && parts.indexOf(x.part) < 0) parts.push(x.part); });
-    var tgt = [["ALL", "전체 직원"]].concat(parts.map(function (p) { return ["P:" + p, p + " 전체"]; })).concat([["PICK", "개인 선택"]]);
+  var canSend = ["admin", "assignee", "leader"].indexOf(u.role) >= 0, lead = u.role === "leader";
+  var h = '<main class="p-4 space-y-3 flex-1">', view = canSend ? state.mView : "in";
+  if (canSend) {
+    if (lead && state.mTarget === "ALL") state.mTarget = "P:" + u.part;
+    var parts = lead ? [u.part] : PARTS.slice();
+    if (!lead) USERS.forEach(function (x) { if (x.part && parts.indexOf(x.part) < 0) parts.push(x.part); });
+    var tgt = (lead ? [] : [["ALL", "전체 직원"]]).concat(parts.map(function (p) { return ["P:" + p, p + " 전체"]; })).concat([["PICK", "개인 선택"]]);
     var pick = state.mTarget === "PICK" ? USERS.filter(function (x) { return x.name && x.uid !== u.uid && (state.mPart === "전체" || x.part === state.mPart); })
       .sort(function (a, b) { return a.name.localeCompare(b.name); }) : [];
     h += `<div class="${CARD} space-y-2.5"><h2 class="text-sm font-bold">쪽지 보내기</h2>
       <select onchange="setMTarget(this.value)" class="${INP}">${tgt.map(function (t) { return `<option value="${esc(t[0])}" ${state.mTarget === t[0] ? "selected" : ""}>${esc(t[1])}</option>`; }).join("")}</select>
-      ${state.mTarget === "PICK" ? `<select onchange="setMPart(this.value)" class="${INP} text-xs">${opts(["전체"].concat(parts), state.mPart)}</select>
+      ${state.mTarget === "PICK" ? `${lead ? "" : `<select onchange="setMPart(this.value)" class="${INP} text-xs">${opts(["전체"].concat(parts), state.mPart)}</select>`}
       <div class="max-h-48 overflow-y-auto space-y-1.5 border border-slate-200 rounded-xl p-2">${pick.map(function (x) { return `<label class="flex items-center gap-2 text-xs"><input type="checkbox" ${state.mSel[x.uid] ? "checked" : ""} onchange="toggleMSel('${x.uid}',this.checked)" />${esc(x.name)} (${esc(x.id)} · ${esc(x.part)})</label>`; }).join("") || '<p class="text-xs text-slate-400">대상이 없습니다.</p>'}</div>` : ""}
       <input type="text" value="${esc(state.mT)}" oninput="state.mT=this.value" placeholder="제목" class="${INP}" />
       <textarea rows="4" oninput="state.mC=this.value" placeholder="내용" class="${INP}">${esc(state.mC)}</textarea>
       <button type="button" onclick="sendMsg()" class="${BTN}">보내기</button></div>`;
+    var on = "bg-blue-900 text-white", off = "bg-white border border-slate-200 text-slate-600";
+    h += `<div class="grid grid-cols-2 gap-2"><button type="button" onclick="setMView('in')" class="py-2 rounded-xl text-xs font-bold ${view === "in" ? on : off}">받은 쪽지 (${MSGS.length})</button><button type="button" onclick="setMView('out')" class="py-2 rounded-xl text-xs font-bold ${view === "out" ? on : off}">보낸 쪽지함 (본인 발송분)</button></div>`;
+  } else h += `<h2 class="text-xs font-bold text-slate-700 px-1">받은 쪽지 (${MSGS.length})</h2>`;
+  if (view === "out") {
+    var groups = {};
+    SENT.forEach(function (m) { (groups[m.createdAt] = groups[m.createdAt] || []).push(m); });
+    h += Object.keys(groups).sort().reverse().slice(0, 30).map(function (ts) {
+      var g = groups[ts], f = g[0], rd = g.filter(function (x) { return x.readAt; }).length, key = "g" + ts, open = state.msgOpen === key;
+      return `<div class="${CARD}"><button type="button" onclick="openSent('${key}')" class="w-full text-left"><div class="flex justify-between gap-2"><span class="text-sm font-bold">${esc(f.title)}</span><span class="text-[10px] text-slate-400 shrink-0">${esc(f.dateStr)}</span></div>
+        <p class="text-[11px] text-slate-500 mt-0.5">받는 사람: ${esc(f.toName)}${g.length > 1 ? " 외 " + (g.length - 1) + "명" : ""} · 읽음 ${rd}/${g.length}</p></button>
+        ${open ? `<p class="text-sm text-slate-800 whitespace-pre-line mt-2 pt-2 border-t border-slate-100">${esc(f.content)}</p>
+        <div class="mt-2 max-h-40 overflow-y-auto text-xs space-y-0.5">${g.map(function (x) { return `<div class="flex justify-between"><span>${esc(x.toName)} (${esc(x.toPart)})</span><span class="${x.readAt ? "text-emerald-600 font-bold" : "text-slate-400"}">${x.readAt ? "읽음" : "안 읽음"}</span></div>`; }).join("")}</div>
+        <button type="button" onclick="deleteSent('${ts}')" class="mt-2 text-[11px] font-bold px-2.5 py-1 rounded-lg bg-red-100 text-red-700">보낸 쪽지함에서 삭제</button>` : ""}</div>`;
+    }).join("") || '<div class="text-center py-10 text-xs text-slate-400">보낸 쪽지가 없습니다.</div>';
+  } else {
+    h += MSGS.map(function (m) {
+      var open = state.msgOpen === m.id;
+      return `<div class="${CARD} ${m.readAt ? "" : "border-blue-400 bg-blue-50"}"><button type="button" onclick="openMsg('${m.id}')" class="w-full text-left"><div class="flex justify-between gap-2"><span class="text-sm font-bold">${m.readAt ? "" : "● "}${esc(m.title)}</span><span class="text-[10px] text-slate-400 shrink-0">${esc(m.dateStr)}</span></div><p class="text-[11px] text-slate-500 mt-0.5">보낸 사람: ${esc(m.fromName)}</p></button>
+        ${open ? `<p class="text-sm text-slate-800 whitespace-pre-line mt-2 pt-2 border-t border-slate-100">${esc(m.content)}</p><button type="button" onclick="deleteMsg('${m.id}')" class="mt-2 text-[11px] font-bold px-2.5 py-1 rounded-lg bg-red-100 text-red-700">삭제</button>` : ""}</div>`;
+    }).join("") || '<div class="text-center py-10 text-xs text-slate-400">받은 쪽지가 없습니다.</div>';
   }
-  h += `<h2 class="text-xs font-bold text-slate-700 px-1">받은 쪽지 (${MSGS.length})</h2>`;
-  h += MSGS.map(function (m) {
-    var open = state.msgOpen === m.id;
-    return `<div class="${CARD} ${m.readAt ? "" : "border-blue-400 bg-blue-50"}"><button type="button" onclick="openMsg('${m.id}')" class="w-full text-left"><div class="flex justify-between gap-2"><span class="text-sm font-bold">${m.readAt ? "" : "● "}${esc(m.title)}</span><span class="text-[10px] text-slate-400 shrink-0">${esc(m.dateStr)}</span></div><p class="text-[11px] text-slate-500 mt-0.5">보낸 사람: ${esc(m.fromName)}</p></button>
-      ${open ? `<p class="text-sm text-slate-800 whitespace-pre-line mt-2 pt-2 border-t border-slate-100">${esc(m.content)}</p><button type="button" onclick="deleteMsg('${m.id}')" class="mt-2 text-[11px] font-bold px-2.5 py-1 rounded-lg bg-red-100 text-red-700">삭제</button>` : ""}</div>`;
-  }).join("") || '<div class="text-center py-10 text-xs text-slate-400">받은 쪽지가 없습니다.</div>';
   return h + "</main>";
 }
 
 function renderApp() {
   var root = document.getElementById("app"), u = state.currentUser;
   if (!u) { root.innerHTML = booting ? '<div class="min-h-screen flex items-center justify-center text-sm text-slate-500">불러오는 중...</div>' : authHtml(); return; }
-  var isMgr = u.role !== "user", isAdmin = u.role === "admin";
+  var isMgr = ["leader", "assignee", "admin"].indexOf(u.role) >= 0, isAdmin = u.role === "admin";
   var posts = visiblePosts(), sel = posts.find(function (p) { return p.id === state.selectedPostId; });
   var h = `<div class="max-w-md mx-auto min-h-screen bg-slate-50 pb-24 flex flex-col">
     <header class="bg-blue-900 text-white px-5 pt-5 pb-4 sticky top-0 z-20 shadow-sm"><div class="flex justify-between items-center"><div>
     <span class="text-[11px] bg-blue-800 px-2 py-0.5 rounded-full text-blue-100">${esc(u.part || "소속")} · ${esc(u.title || ROLE_LABELS[u.role])}</span>
     <h1 class="text-lg font-bold mt-1">${esc(u.name)} (${esc(u.id)}) <span class="text-[10px] font-normal text-blue-200">${APP_VER}</span></h1></div>
     <button type="button" onclick="doLogout()" class="text-xs bg-blue-800 px-3 py-1.5 rounded-lg">로그아웃</button></div></header>${state.netErr ? '<p class="text-xs text-red-600 bg-red-50 p-2 m-3 rounded-lg">' + esc(state.netErr) + "</p>" : ""}`;
-  if (sel) h += detailHtml(u, sel, isMgr);
+  if (sel) h += detailHtml(u, sel, isMgr || (u.role === "manager" && sel.assigneeUid === u.uid && String(sel.authorId) !== String(u.id)));
   else if (state.tab === "write") h += `<main class="p-4 flex-1"><div class="${CARD} p-5"><h2 class="text-base font-bold mb-1">새 글 및 연차 신청</h2>
     <p class="text-xs text-slate-500 mb-4">작성자 정보(${esc(u.name)} · ${esc(u.id)})는 파트장 및 관리자에게 확인됩니다.</p>${formHtml()}
     <button type="button" onclick="doCreatePost()" class="${BTN} mt-4">접수 등록하기</button></div></main>`;
