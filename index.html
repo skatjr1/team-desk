@@ -49,7 +49,7 @@ const CATS = ["애로사항", "업무 개선 건의", "연차 신청", "고충 �
 const LEAVE_TYPES = ["연차", "경조사", "병가", "교육", "자녀돌봄", "휴가", "건강검진", "보건", "그외 공가"];
 const INP = "w-full text-sm border border-slate-200 rounded-xl p-2.5 bg-white";
 const BTN = "w-full bg-blue-900 text-white font-bold py-3 rounded-xl text-sm shadow-sm";
-const APP_VER = "v29";
+const APP_VER = "v31";
 const CARD = "bg-white p-4 rounded-2xl border border-slate-200 shadow-sm";
 const LBL = "block text-xs font-bold text-slate-700 mb-1";
 function lvDates(lv) {
@@ -65,7 +65,7 @@ function md(d) { var x = String(d).split("-"); return x.length === 3 ? Number(x[
 var USERS = [], POSTS = [], NOTICES = [], PRAISES = [], MSGS = [], SENT = [], streams = [];
 var tok = JSON.parse(localStorage.getItem("td_tok") || "null");
 var booting = !!tok;
-const state = { netErr: "", noticeForm: null, calCrew: null, mView: "in", noticeOpen: null, userPart: "전체", mTarget: "ALL", mPart: "전체", mSel: {}, mT: "", mC: "", msgOpen: null, pT: "", pC: "", praiseEdit: null, calMonth: new Date().getFullYear() + "-" + String(new Date().getMonth() + 1).padStart(2, "0"), calSel: null, calPart: "전체", currentUser: null, authMode: "login", tab: "list", filterCat: "전체", selectedPostId: null, editingPostId: null };
+const state = { netErr: "", noticeForm: null, pf: { type: "상점", score: "", date: "", text: "" }, ptFilter: "전체", ptEdit: null, calCrew: null, mView: "in", noticeOpen: null, userPart: "전체", mTarget: "ALL", mPart: "전체", mSel: {}, mT: "", mC: "", msgOpen: null, pT: "", pC: "", praiseEdit: null, calMonth: new Date().getFullYear() + "-" + String(new Date().getMonth() + 1).padStart(2, "0"), calSel: null, calPart: "전체", currentUser: null, authMode: "login", tab: "list", filterCat: "전체", selectedPostId: null, editingPostId: null };
 
 // ---------- 로그인/DB 통신 ----------
 function idToEmail(id) { return String(id).trim().toLowerCase() + "@team-desk.local"; }
@@ -153,6 +153,7 @@ function mergePosts(stores) {
     p.comments = c ? Object.keys(c).sort().map(function (x) { return c[x]; }) : [];
     return p;
   }).sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
+  POSTS.forEach(function (p) { if (p.category === "연차 신청" && tok && p.authorUid === tok.uid && !healed[p.id]) { healed[p.id] = 1; db("PUT", lvPath(p.authorPart, p.id), lvSummary(p)).catch(function () {}); } });
   safeRender();
 }
 function setNotices(s) {
@@ -175,7 +176,7 @@ function setSent(s) {
     .sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
   safeRender();
 }
-var migrated = {}, LEAVES = [], SHIFT = {};
+var migrated = {}, LEAVES = [], SHIFT = {}, healed = {}, POINTS = [];
 function loadPraises() { return db("GET", "praises", undefined, "orderBy=%22createdAt%22&limitToLast=30").then(setPraises).catch(function () {}); }
 function loadNotices() { return db("GET", "notices", undefined, "orderBy=%22createdAt%22&limitToLast=5").then(setNotices).catch(function () {}); }
 function refreshMe() {
@@ -209,6 +210,7 @@ function startStreams() {
   function loadShift() { return db("GET", "shift").then(function (v) { SHIFT = v || {}; safeRender(); }).catch(function () {}); }
   if (wantLv) loadLeaves();
   loadShift();
+  loadPoints();
   var stores = [];
   function load(query, i) {
     return db("GET", "posts", undefined, query).then(function (s) { stores[i] = s || {}; state.netErr = ""; mergePosts(stores); })
@@ -349,7 +351,7 @@ window.doSignup = async function () {
   setTimeout(function () { var el = document.getElementById("loginId"); if (el) el.value = id; }, 30);
 };
 window.doLogout = function () {
-  stopStreams(); clearTok(); USERS = []; POSTS = []; NOTICES = []; PRAISES = []; MSGS = []; SENT = []; LEAVES = []; state.pT = ""; state.pC = ""; state.praiseEdit = null;
+  stopStreams(); clearTok(); USERS = []; POSTS = []; NOTICES = []; PRAISES = []; MSGS = []; SENT = []; LEAVES = []; POINTS = []; state.pf = { type: "상점", score: "", date: "", text: "" }; state.ptEdit = null; healed = {}; state.pT = ""; state.pC = ""; state.praiseEdit = null;
   state.currentUser = null; state.selectedPostId = null; state.editingPostId = null; state.tab = "list"; state.netErr = "";
   renderApp();
 };
@@ -375,11 +377,12 @@ window.saveShift = function () {
   db("PUT", "shift", o).then(function () { SHIFT = o; alert("근무 패턴 기준일을 저장했습니다."); renderApp(); }).catch(function (e) { alert("저장 실패 (" + e.message + "). 보안 규칙을 최신 파일로 게시했는지 확인해 주세요."); });
 };
 window.syncLeaves = function () {
-  var b = {}, n = 0;
-  POSTS.forEach(function (p) { if (p.category === "연차 신청" && p.authorUid && p.authorPart) { b[p.authorPart + "/" + p.id] = lvSummary(p); n++; } });
-  if (!n) { alert("동기화할 연차 신청이 없습니다."); return; }
-  if (!confirm(n + "건을 같은 파트 직원에게 보이는 달력 데이터로 동기화할까요?")) return;
-  db("PATCH", "leaves", b).then(function () { alert(n + "건을 동기화했습니다."); }).catch(function (e) { alert("동기화 실패 (" + e.message + ")"); });
+  var list = POSTS.filter(function (p) { return p.category === "연차 신청" && p.authorUid && p.authorPart; });
+  if (!list.length) { alert("동기화할 연차 신청이 없습니다."); return; }
+  if (!confirm(list.length + "건을 같은 파트 직원에게 보이는 달력 데이터로 동기화할까요?")) return;
+  var fails = [];
+  Promise.all(list.map(function (p) { return db("PUT", lvPath(p.authorPart, p.id), lvSummary(p)).catch(function (e) { fails.push((p.authorName || p.id) + " " + e.message); }); }))
+    .then(function () { alert((list.length - fails.length) + "건을 동기화했습니다." + (fails.length ? " 실패 " + fails.length + "건: " + fails.slice(0, 5).join(", ") : "")); });
 };
 window.changeUserTeam = function (id, v) {
   var t = v === "미지정" ? "" : v;
@@ -461,7 +464,8 @@ window.doAddComment = function (id) {
   savePosts(POSTS.map(function (p) { return p.id !== id ? p : Object.assign({}, p, { comments: (p.comments || []).concat([c]) }); }));
   renderApp();
 };
-window.setTab = function (t) { state.tab = t; state.selectedPostId = null; state.editingPostId = null; renderApp(); };
+window.setTab = function (t) {
+  if (t === "pts") loadPoints(); state.tab = t; state.selectedPostId = null; state.editingPostId = null; renderApp(); };
 window.setFilterCat = function (c) { state.filterCat = c; renderApp(); };
 window.openPost = function (id) { state.selectedPostId = id; state.editingPostId = null; renderApp(); };
 
@@ -662,11 +666,11 @@ window.calPartSet = function (v) { state.calPart = v; state.calSel = null; rende
 function leavePosts() {
   return visiblePosts().filter(function (p) { return p.category === "연차 신청" && (state.calPart === "전체" || p.authorPart === state.calPart); });
 }
-window.requestAdjust = function () {
-  var t = leavePosts().filter(function (p) { return p.status !== "처리완료"; });
+window.requestAdjust = function (date) {
+  var t = leavePosts().filter(function (p) { return p.status !== "처리완료" && (!date || lvDates(p.leaveInfo).indexOf(date) >= 0); });
   if (!t.length) { alert("조정 요청할 연차 신청이 없습니다."); return; }
-  var msg = prompt("작성자에게 보낼 안내 문구", "희망일이 겹쳐 조정이 필요합니다. 희망일을 확인하고 수정해 주세요.");
-  if (!msg || !confirm(t.length + "건에 조정 요청을 보냅니다. 진행할까요?")) return;
+  var msg = prompt("작성자에게 보낼 안내 문구", (date ? md(date) + " " : "") + "희망일이 겹쳐 조정이 필요합니다. 희망일을 확인하고 수정해 주세요.");
+  if (!msg || !confirm((date ? md(date) + " 신청자 " : "") + t.length + "건에 조정 요청을 보냅니다. 진행할까요?")) return;
   var ids = {}; t.forEach(function (p) { ids[p.id] = 1; });
   savePosts(POSTS.map(function (p) { return ids[p.id] ? Object.assign({}, p, { status: "조정요청", officialReply: msg }) : p; }));
   renderApp();
@@ -682,10 +686,11 @@ window.copyLeaveSummary = function () {
   if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(out).then(function () { alert("복사되었습니다."); }).catch(function () { prompt("복사해서 사용하세요", out); });
   else prompt("복사해서 사용하세요", out);
 };
+function byName(a, b) { return String(a.name).localeCompare(String(b.name)); }
 function leaveEntries() {
   if (["leader", "assignee", "admin"].indexOf(state.currentUser.role) >= 0)
-    return leavePosts().map(function (p) { return { id: p.id, name: p.authorName, part: p.authorPart, type: p.leaveInfo && p.leaveInfo.type, dates: lvDates(p.leaveInfo), status: p.status, link: true }; });
-  return LEAVES.map(function (e) { return { id: e.id, name: e.authorName, part: e.authorPart, type: e.type, dates: lvDates({ dates: e.dates }), status: e.status, link: false }; });
+    return leavePosts().map(function (p) { return { id: p.id, name: p.authorName, part: p.authorPart, type: p.leaveInfo && p.leaveInfo.type, dates: lvDates(p.leaveInfo), status: p.status, link: true }; }).sort(byName);
+  return LEAVES.map(function (e) { return { id: e.id, name: e.authorName, part: e.authorPart, type: e.type, dates: lvDates({ dates: e.dates }), status: e.status, link: false }; }).sort(byName);
 }
 function calHtml(u) {
   var staff = ["leader", "assignee", "admin"].indexOf(u.role) >= 0;
@@ -701,7 +706,7 @@ function calHtml(u) {
     cells += `<button type="button" onclick="calPick('${key}')" class="min-h-[58px] rounded-lg border text-left p-1 ${act ? "border-blue-900 bg-blue-50" : "border-slate-200 bg-white"}"><div class="flex justify-between items-start"><span class="text-[11px] font-bold">${d}</span><span class="text-[13px] font-extrabold ${SHIFT_CLR[sh] || ""}">${sh}</span></div>${es.slice(0, 2).map(function (e) { return `<div class="text-[9px] leading-tight truncate text-blue-900 font-bold">${esc(e.name)}</div>`; }).join("")}${es.length > 2 ? `<div class="text-[9px] text-slate-400">+${es.length - 2}</div>` : ""}</button>`;
   }
   var sel = state.calSel ? (map[state.calSel] || []) : null;
-  var detail = sel ? `<div class="${CARD} space-y-2"><h3 class="text-xs font-bold">${md(state.calSel)}${crew ? " (" + crew + " " + shiftOf(crew, state.calSel) + ")" : ""} 연차 신청자 (${sel.length}명)</h3>${sel.map(function (e) { return `<div ${e.link ? `onclick="openPost('${e.id}')"` : ""} class="flex justify-between items-center text-xs bg-slate-50 rounded-lg p-2 ${e.link ? "cursor-pointer" : ""}"><span><strong>${esc(e.name)}</strong> (${esc(e.part)}) · ${esc(e.type)}</span><span class="font-bold px-2 py-0.5 rounded-full ${badge(e.status)}">${esc(e.status)}</span></div>`; }).join("") || '<p class="text-xs text-slate-400">신청자가 없습니다.</p>'}</div>` : "";
+  var detail = sel ? `<div class="${CARD} space-y-2"><h3 class="text-xs font-bold">${md(state.calSel)}${crew ? " (" + crew + " " + shiftOf(crew, state.calSel) + ")" : ""} 연차 신청자 (${sel.length}명)</h3>${sel.map(function (e) { return `<div ${e.link ? `onclick="openPost('${e.id}')"` : ""} class="flex justify-between items-center text-xs bg-slate-50 rounded-lg p-2 ${e.link ? "cursor-pointer" : ""}"><span><strong>${esc(e.name)}</strong> (${esc(e.part)}) · ${esc(e.type)}</span><span class="font-bold px-2 py-0.5 rounded-full ${badge(e.status)}">${esc(e.status)}</span></div>`; }).join("") || '<p class="text-xs text-slate-400">신청자가 없습니다.</p>'}${staff && sel.some(function (e) { return e.status !== "처리완료"; }) ? `<button type="button" onclick="requestAdjust('${state.calSel}')" class="w-full py-2 rounded-xl bg-rose-600 text-white text-xs font-bold">이 날짜 신청자 ${sel.filter(function (e) { return e.status !== "처리완료"; }).length}명에게만 조정 요청</button>` : ""}</div>` : "";
   return `<main class="p-4 space-y-3 flex-1"><div class="${CARD} space-y-2">
     <div class="flex justify-between items-center"><button type="button" onclick="calMove(-1)" class="px-3 py-1 rounded-lg bg-slate-100 font-bold">◀</button><h2 class="text-sm font-bold">${y}년 ${m}월 근무 · 연차 달력</h2><button type="button" onclick="calMove(1)" class="px-3 py-1 rounded-lg bg-slate-100 font-bold">▶</button></div>
     <div class="grid ${staff && u.role !== "leader" ? "grid-cols-2" : "grid-cols-1"} gap-2">
@@ -835,6 +840,70 @@ function msgHtml(u) {
   return h + "</main>";
 }
 
+function todayStr() { var d = new Date(), p = function (n) { return String(n).padStart(2, "0"); }; return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()); }
+function ptPath() { return "points/" + encodeURIComponent(state.currentUser.id); }
+function sortPoints() { POINTS.sort(function (a, b) { return String(b.date || "").localeCompare(String(a.date || "")) || (b.createdAt || 0) - (a.createdAt || 0); }); }
+function loadPoints() {
+  if (!tok || !state.currentUser) return Promise.resolve();
+  return db("GET", ptPath()).then(function (v) {
+    POINTS = Object.keys(v || {}).map(function (k) { return v[k]; }).filter(function (x) { return x && x.type; }); sortPoints(); safeRender();
+  }).catch(function () {});
+}
+window.savePoint = function () {
+  var f = state.pf, sc = parseFloat(f.score);
+  if (!(sc > 0)) { alert("점수를 입력해 주세요. (0보다 큰 숫자)"); return; }
+  if (!(f.text || "").trim()) { alert("내용을 입력해 주세요."); return; }
+  var id = state.ptEdit || "pt_" + Date.now() + "_" + Math.floor(Math.random() * 1000);
+  var old = POINTS.find(function (x) { return x.id === id; });
+  var n = { id: id, type: f.type, score: sc, date: f.date || todayStr(), content: f.text.trim(), createdAt: old ? old.createdAt : Date.now() };
+  POINTS = POINTS.filter(function (x) { return x.id !== id; }).concat([n]); sortPoints();
+  dbw("PUT", ptPath() + "/" + id, n);
+  state.pf = { type: "상점", score: "", date: "", text: "" }; state.ptEdit = null; renderApp();
+};
+window.editPoint = function (id) {
+  var x = POINTS.find(function (y) { return y.id === id; });
+  if (!x) return;
+  state.ptEdit = id; state.pf = { type: x.type, score: String(x.score), date: x.date, text: x.content }; renderApp(); window.scrollTo(0, 0);
+};
+window.cancelPoint = function () { state.ptEdit = null; state.pf = { type: "상점", score: "", date: "", text: "" }; renderApp(); };
+window.deletePoint = function (id) {
+  if (!confirm("이 기록을 삭제할까요?")) return;
+  POINTS = POINTS.filter(function (x) { return x.id !== id; }); dbw("DELETE", ptPath() + "/" + id); renderApp();
+};
+window.setPtFilter = function (v) { state.ptFilter = v; renderApp(); };
+function ptSum(t) { return Math.round(POINTS.filter(function (x) { return x.type === t; }).reduce(function (a, x) { return a + (Number(x.score) || 0); }, 0) * 10) / 10; }
+window.copyPoints = function () {
+  if (!POINTS.length) { alert("복사할 기록이 없습니다."); return; }
+  var u = state.currentUser, m = ptSum("상점"), d = ptSum("벌점");
+  var out = "[상·벌점 기록] " + u.name + "(" + u.id + ")\n상점 " + m + " / 벌점 " + d + " / 순점수 " + (Math.round((m - d) * 10) / 10) + "\n";
+  POINTS.slice().reverse().forEach(function (x) { out += "\n" + x.date + " " + x.type + " " + x.score + "점 - " + x.content; });
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(out).then(function () { alert("복사되었습니다. 메모장 등에 붙여 두면 백업이 됩니다."); }).catch(function () { prompt("복사해서 보관하세요", out); });
+  else prompt("복사해서 보관하세요", out);
+};
+function pointsHtml(u) {
+  var f = state.pf, fl = state.ptFilter, ed = !!state.ptEdit;
+  var m = ptSum("상점"), d = ptSum("벌점"), net = Math.round((m - d) * 10) / 10;
+  var list = POINTS.filter(function (x) { return fl === "전체" || x.type === fl; });
+  var box = function (lbl, val, cls) { return `<div class="${cls} rounded-xl p-2"><div class="text-[10px] font-bold">${lbl}</div><div class="text-base font-extrabold">${val}</div></div>`; };
+  return `<main class="p-4 space-y-3 flex-1"><div class="${CARD} space-y-2"><h2 class="text-sm font-bold">나의 상·벌점 기록</h2>
+    <p class="text-xs text-slate-500">본인만 볼 수 있는 개인 기록입니다. 다른 직원에게는 보이지 않으며, 종이 기록 분실에 대비한 메모용입니다(공식 기록이 아닙니다).</p>
+    <div class="grid grid-cols-3 gap-2 text-center">${box("상점 합계", m, "bg-emerald-50 text-emerald-700")}${box("벌점 합계", d, "bg-red-50 text-red-600")}${box("순점수", net, "bg-slate-100 text-slate-800")}</div></div>
+    <div class="${CARD} space-y-2.5"><h3 class="text-xs font-bold">${ed ? "기록 수정" : "기록 추가"}</h3>
+    <div class="grid grid-cols-2 gap-2"><select onchange="state.pf.type=this.value" class="${INP}">${opts(["상점", "벌점"], f.type)}</select>
+    <input type="number" inputmode="decimal" step="any" min="0" value="${esc(f.score)}" oninput="state.pf.score=this.value" placeholder="점수" class="${INP}" /></div>
+    <input type="date" value="${esc(f.date || todayStr())}" oninput="state.pf.date=this.value" class="${INP}" />
+    <textarea rows="3" oninput="state.pf.text=this.value" placeholder="내용 (받은 이유·상황을 적어 주세요)" class="${INP}">${esc(f.text)}</textarea>
+    <div class="grid ${ed ? "grid-cols-2" : "grid-cols-1"} gap-2">${ed ? '<button type="button" onclick="cancelPoint()" class="py-3 rounded-xl bg-slate-100 text-xs font-bold">취소</button>' : ""}<button type="button" onclick="savePoint()" class="${BTN}">${ed ? "수정 저장" : "기록 저장"}</button></div></div>
+    <div class="flex gap-1.5 items-center">${["전체", "상점", "벌점"].map(function (c) { return `<button type="button" onclick="setPtFilter('${c}')" class="px-3 py-1.5 rounded-full text-xs font-bold ${fl === c ? "bg-blue-900 text-white" : "bg-white text-slate-600 border border-slate-200"}">${c}</button>`; }).join("")}
+    <button type="button" onclick="copyPoints()" class="ml-auto px-3 py-1.5 rounded-full text-xs font-bold bg-slate-800 text-white">전체 복사(백업)</button></div>
+    ${list.map(function (x) {
+      var good = x.type === "상점";
+      return `<div class="${CARD} space-y-1.5"><div class="flex justify-between items-center"><span class="text-xs font-bold px-2.5 py-1 rounded-lg ${good ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-600"}">${esc(x.type)} ${esc(x.score)}점</span><span class="text-[11px] text-slate-400">${esc(x.date)}</span></div>
+      <p class="text-sm text-slate-800 whitespace-pre-line">${esc(x.content)}</p>
+      <div class="flex gap-1.5"><button type="button" onclick="editPoint('${x.id}')" class="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-slate-200">수정</button><button type="button" onclick="deletePoint('${x.id}')" class="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-red-100 text-red-700">삭제</button></div></div>`;
+    }).join("") || '<div class="text-center py-10 text-xs text-slate-400">기록이 없습니다. 받은 상·벌점을 위에서 기록해 보세요.</div>'}</main>`;
+}
+
 function renderApp() {
   var root = document.getElementById("app"), u = state.currentUser;
   if (!u) { root.innerHTML = booting ? '<div class="min-h-screen flex items-center justify-center text-sm text-slate-500">불러오는 중...</div>' : authHtml(); return; }
@@ -851,11 +920,13 @@ function renderApp() {
     <button type="button" onclick="doCreatePost()" class="${BTN} mt-4">접수 등록하기</button></div></main>`;
   else if (state.tab === "msg") h += msgHtml(u);
   else if (state.tab === "cal") h += calHtml(u);
+  else if (state.tab === "pts") h += pointsHtml(u);
   else if (state.tab === "users" && isAdmin) h += usersHtml();
   else h += listHtml(u, posts, isMgr);
   var unread = MSGS.filter(function (m) { return !m.readAt; }).length;
   var tabs = [["list", "목록"], ["write", "글쓰기"], ["msg", "쪽지" + (unread ? "(" + unread + ")" : "")]];
   tabs.push(["cal", "달력"]);
+  tabs.push(["pts", "상벌점"]);
   if (isAdmin) tabs.push(["users", "인원"]);
   h += `<nav class="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white border-t border-slate-200 grid grid-cols-${tabs.length} py-2.5 px-1 z-20">${tabs.map(function (t) { return `<button type="button" onclick="setTab('${t[0]}')" class="text-xs font-bold ${state.tab === t[0] ? "text-blue-900" : "text-slate-400"}">${t[1]}</button>`; }).join("")}</nav></div>`;
   root.innerHTML = h;
@@ -868,3 +939,4 @@ if (window.caches) caches.keys().then(function (ks) { ks.forEach(function (k) { 
 </script>
 </body>
 </html>
+
