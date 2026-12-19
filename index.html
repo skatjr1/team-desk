@@ -55,7 +55,7 @@ function isLvStaff(u) { return ["leader", "assignee", "admin"].indexOf(u.role) >
 function lvInMonth(p, ym) { return lvDates(p.leaveInfo).some(function (d) { return d.slice(0, 7) === ym; }); }
 const INP = "w-full text-sm border border-slate-200 rounded-xl p-2.5 bg-white";
 const BTN = "w-full bg-blue-900 text-white font-bold py-3 rounded-xl text-sm shadow-sm";
-const APP_VER = "v36";
+const APP_VER = "v37";
 const CARD = "bg-white p-4 rounded-2xl border border-slate-200 shadow-sm";
 const LBL = "block text-xs font-bold text-slate-700 mb-1";
 function lvDates(lv) {
@@ -1038,16 +1038,19 @@ function usageEntries(u) {
   if (isLvStaff(u)) return visiblePosts().filter(function (p) { return p.category === "연차 신청"; }).map(function (p) { return { uid: p.authorUid, name: p.authorName, part: p.authorPart, type: p.leaveInfo && p.leaveInfo.type, dates: lvDates(p.leaveInfo), status: p.status }; });
   return LEAVES.map(function (e) { return { uid: e.authorUid, name: e.authorName, part: e.authorPart, type: e.type, dates: lvDates({ dates: e.dates }), status: e.status }; });
 }
+var usSkipN = 0;
 function usageCalc(u) {
+  usSkipN = 0;
   var yr = state.usYear, onlyOk = state.usBasis === "승인", teamBy = {}, per = {};
   USERS.forEach(function (x) { teamBy[x.uid] = TEAMS.indexOf(x.team) >= 0 ? x.team : ""; });
   usageEntries(u).forEach(function (e) {
     var ut = usageType(e.type);
     if (!ut || (onlyOk && e.status !== "처리완료")) return;
-    var rec = per[e.uid] = per[e.uid] || {}, c = rec[ut] = rec[ut] || { "주": 0, "야": 0, "비": 0, "미정": 0, n: 0 };
+    var rec = per[e.uid] = per[e.uid] || {}, c = rec[ut] = rec[ut] || { "주": 0, "야": 0, "미정": 0, n: 0 };
     e.dates.forEach(function (d) {
       if (d.slice(0, 4) !== yr) return;
       var sh = teamBy[e.uid] ? shiftOf(teamBy[e.uid], d) : "미정";
+      if (sh === "비") { usSkipN++; return; }
       c[sh] = (c[sh] || 0) + 1; c.n++;
     });
   });
@@ -1063,7 +1066,7 @@ function usageRows(u) {
   var admin = u.role === "assignee" || u.role === "admin";
   return USERS.filter(function (x) { return x.name && x.id && (!admin || state.usPart === "전체" || x.part === state.usPart); }).sort(byName);
 }
-function usLine(c) { return c.n + "일 · 주 " + c["주"] + " 야 " + c["야"] + " 비 " + c["비"] + (c["미정"] ? " 미정 " + c["미정"] : ""); }
+function usLine(c) { return c.n + "일 · 주 " + c["주"] + " 야 " + c["야"] + (c["미정"] ? " 미정 " + c["미정"] : ""); }
 window.copyUsage = function () {
   var u = state.currentUser, per = usageCalc(u), out = "[근태 사용현황 " + state.usYear + "년 · " + (state.usBasis === "승인" ? "승인된 것만" : "신청 전체") + "]";
   usageRows(u).forEach(function (x) {
@@ -1076,18 +1079,27 @@ window.copyUsage = function () {
 function usageHtml(u) {
   var per = usageCalc(u), admin = u.role === "assignee" || u.role === "admin", rows = usageRows(u);
   var years = {}; years[state.usYear] = 1; usageEntries(u).forEach(function (e) { e.dates.forEach(function (d) { years[d.slice(0, 4)] = 1; }); });
-  var tot = {}; USAGE_TYPES.forEach(function (t) { tot[t] = { "주": 0, "야": 0, "비": 0, "미정": 0, n: 0 }; });
+  var tot = {}; USAGE_TYPES.forEach(function (t) { tot[t] = { "주": 0, "야": 0, "미정": 0, n: 0 }; });
   rows.forEach(function (x) { var r = per[x.uid]; if (r) USAGE_TYPES.forEach(function (t) { if (r[t]) Object.keys(tot[t]).forEach(function (k) { tot[t][k] += r[t][k] || 0; }); }); });
-  var th = '<div class="grid grid-cols-5 text-center text-[10px] font-bold text-slate-500 pb-1 border-b border-slate-100"><span class="text-left pl-1">종류</span><span>주</span><span>야</span><span>비</span><span>합계</span></div>';
-  var tr = USAGE_TYPES.map(function (t) { var c = tot[t]; return `<div class="grid grid-cols-5 text-center text-xs py-1"><span class="text-left pl-1 font-bold">${t}</span><span>${c["주"]}</span><span>${c["야"]}</span><span>${c["비"]}</span><span class="font-bold">${c.n}</span></div>`; }).join("");
+  var G = "display:grid;grid-template-columns:78px repeat(8,minmax(0,1fr)) 40px;align-items:center";
+  var val = function (v) { return v ? `<span class="font-bold text-blue-900">${v}</span>` : '<span class="text-slate-300">-</span>'; };
+  var head1 = `<div style="${G}" class="text-center text-[11px] font-bold text-slate-700 pt-1"><span></span>${USAGE_TYPES.map(function (t) { return `<span style="grid-column:span 2" class="border-b border-slate-200 pb-0.5">${t}</span>`; }).join("")}<span></span></div>`;
+  var head2 = `<div style="${G}" class="text-center text-[10px] font-bold pb-1 border-b border-slate-300"><span class="text-left pl-1 text-slate-500">이름</span>${USAGE_TYPES.map(function () { return '<span class="text-slate-700">주</span><span class="text-indigo-700">야</span>'; }).join("")}<span class="text-slate-500">합계</span></div>`;
+  var body = rows.map(function (x) {
+    var r = per[x.uid] || {}, total = 0;
+    var cells = USAGE_TYPES.map(function (t) { var c = r[t] || { "주": 0, "야": 0, n: 0 }; total += c.n; return "<span>" + val(c["주"]) + "</span><span>" + val(c["야"]) + "</span>"; }).join("");
+    return `<div style="${G}" class="text-center text-[11px] py-1.5 border-b border-slate-100"><span class="text-left pl-1 font-bold truncate">${esc(x.name)}</span>${cells}<span class="font-bold">${total || "-"}</span></div>`;
+  }).join("") || '<p class="text-xs text-slate-400 py-3 text-center">표시할 직원이 없습니다.</p>';
+  var sumRow = `<div style="${G}" class="text-center text-[11px] py-1.5 bg-slate-50 font-bold"><span class="text-left pl-1">합계</span>${USAGE_TYPES.map(function (t) { return "<span>" + tot[t]["주"] + "</span><span>" + tot[t]["야"] + "</span>"; }).join("")}<span>${USAGE_TYPES.reduce(function (a, t) { return a + tot[t].n; }, 0)}</span></div>`;
+  var table = `<div class="overflow-x-auto"><div style="min-width:340px">${head1}${head2}${body}${sumRow}</div></div>`;
   var mgrs = USERS.filter(function (x) { return x.role === "manager" && (!admin || state.usPart === "전체" || x.part === state.usPart); }).sort(byName);
   var desig = isLvStaff(u) ? `<div class="${CARD} space-y-2"><h3 class="text-xs font-bold">매니저 열람 지정</h3><p class="text-[11px] text-slate-500">체크한 매니저만 자기 파트의 사용현황을 볼 수 있습니다.</p>${mgrs.map(function (x) { return `<label class="flex items-center gap-2 text-xs"><input type="checkbox" ${x.usageView ? "checked" : ""} onchange="setUsageView('${x.uid}',this.checked)" class="w-4 h-4" />${esc(x.name)} (${esc(x.id)} · ${esc(x.part || "")})</label>`; }).join("") || '<p class="text-xs text-slate-400">지정할 매니저가 없습니다.</p>'}</div>` : "";
   return `<main class="p-4 space-y-3 flex-1"><div class="${CARD} space-y-2"><h2 class="text-sm font-bold">근태 사용현황 (연차 · 보건 · 창립휴가 · 자녀돌봄)</h2>
-    <p class="text-xs text-slate-500">직원이 근무 형태(주·야·비번)의 어느 날에 사용했는지 팀 근무 패턴으로 계산합니다. 공가(경조사·병가·교육 등)는 포함하지 않습니다.</p>
+    <p class="text-xs text-slate-500">직원별로 주간·야간 근무일 중 언제 사용했는지 팀 근무 패턴으로 계산합니다. 공가(경조사·병가·교육 등)는 포함하지 않습니다.</p>
     <div class="grid grid-cols-2 gap-2"><select onchange="usSet('usYear',this.value)" class="${INP} text-xs">${opts(Object.keys(years).sort(), state.usYear)}</select>
     <select onchange="usSet('usBasis',this.value)" class="${INP} text-xs"><option value="승인" ${state.usBasis === "승인" ? "selected" : ""}>승인된 것만</option><option value="전체" ${state.usBasis === "전체" ? "selected" : ""}>신청 전체</option></select></div>
     ${admin ? `<select onchange="usSet('usPart',this.value)" class="${INP} text-xs">${opts(["전체"].concat(PARTS), state.usPart)}</select>` : ""}
-    ${th}${tr}<p class="text-[10px] text-slate-400">팀이 지정되지 않은 직원의 사용일은 합계에만 포함되고 "미정"으로 표시됩니다.</p>
+    ${table}<p class="text-[10px] text-slate-400">팀이 지정되지 않은 직원의 사용일은 주·야 칸에는 나오지 않고 합계에만 반영됩니다(아래 카드에 "미정"으로 표시).${usSkipN ? " 비번일로 계산된 신청 " + usSkipN + "일은 집계에서 제외했습니다." : ""}</p>
     <button type="button" onclick="copyUsage()" class="w-full py-2 rounded-xl bg-slate-800 text-white text-xs font-bold">현황 복사(엑셀·메모 붙여넣기용)</button></div>
     ${rows.map(function (x) {
       var r = per[x.uid] || {}, lines = USAGE_TYPES.filter(function (t) { return r[t] && r[t].n; }), total = lines.reduce(function (a, t) { return a + r[t].n; }, 0);
@@ -1134,4 +1146,3 @@ if (window.caches) caches.keys().then(function (ks) { ks.forEach(function (k) { 
 </script>
 </body>
 </html>
-
