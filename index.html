@@ -46,18 +46,16 @@ function shiftOf(team, ds) {
 }
 const ASSIGNEES = ["미지정", "지정관리자 (20262222)", "관리자 (120150)"];
 const CATS = ["애로사항", "업무 개선 건의", "연차 신청", "고충 및 불편사항"];
-const YEON_TYPES = ["연차", "휴가"];
-const GONGGA_TYPES = ["경조사", "병가", "교육", "자녀돌봄", "건강검진", "보건", "그외 공가"];
-const LEAVE_TYPES = YEON_TYPES.concat(GONGGA_TYPES);
-const CAT_OPTS = ["애로사항", "업무 개선 건의", "연차 신청", "공가 신청", "고충 및 불편사항"];
-function leaveGroup(t) { if (!t) return "연차 신청"; return (YEON_TYPES.indexOf(t) >= 0 || t === "연차 (종일)") ? "연차 신청" : "공가 신청"; }
-function postCat(p) { return p.category === "연차 신청" ? leaveGroup(p.leaveInfo && p.leaveInfo.type) : p.category; }
-function typesFor(cat) { return cat === "공가 신청" ? GONGGA_TYPES : YEON_TYPES; }
+const YEON_TYPES = ["연차", "창립휴가"];  // 연차 계열 (나머지는 공가 계열로 분류) — 분류를 바꾸려면 여기를 수정
+const LEAVE_TYPES = ["연차", "경조사", "병가", "교육", "자녀돌봄", "창립휴가", "건강검진", "보건", "그외 공가"];
+const CAT_OPTS = ["애로사항", "업무 개선 건의", "근태 신청", "고충 및 불편사항"];
+function leaveGroup(t) { if (!t) return "연차"; return (YEON_TYPES.indexOf(t) >= 0 || t === "연차 (종일)" || t === "휴가") ? "연차" : "공가"; }
+function postCat(p) { return p.category === "연차 신청" ? "근태 신청" : p.category; }
 function isLvStaff(u) { return ["leader", "assignee", "admin"].indexOf(u.role) >= 0; }
 function lvInMonth(p, ym) { return lvDates(p.leaveInfo).some(function (d) { return d.slice(0, 7) === ym; }); }
 const INP = "w-full text-sm border border-slate-200 rounded-xl p-2.5 bg-white";
 const BTN = "w-full bg-blue-900 text-white font-bold py-3 rounded-xl text-sm shadow-sm";
-const APP_VER = "v34";
+const APP_VER = "v36";
 const CARD = "bg-white p-4 rounded-2xl border border-slate-200 shadow-sm";
 const LBL = "block text-xs font-bold text-slate-700 mb-1";
 function lvDates(lv) {
@@ -73,7 +71,7 @@ function md(d) { var x = String(d).split("-"); return x.length === 3 ? Number(x[
 var USERS = [], POSTS = [], NOTICES = [], PRAISES = [], MSGS = [], SENT = [], streams = [];
 var tok = JSON.parse(localStorage.getItem("td_tok") || "null");
 var booting = !!tok;
-const state = { netErr: "", noticeForm: null, lvSel: {}, lvMonth: "", lvShown: [], calKind: "전체", pf: { type: "상점", score: "", date: "", text: "" }, ptFilter: "전체", ptEdit: null, ptView: "me", ptMember: null, ptPart: "전체", calCrew: null, mView: "in", noticeOpen: null, userPart: "전체", mTarget: "ALL", mPart: "전체", mSel: {}, mT: "", mC: "", msgOpen: null, pT: "", pC: "", praiseEdit: null, calMonth: new Date().getFullYear() + "-" + String(new Date().getMonth() + 1).padStart(2, "0"), calSel: null, calPart: "전체", currentUser: null, authMode: "login", tab: "list", filterCat: "전체", selectedPostId: null, editingPostId: null };
+const state = { netErr: "", noticeForm: null, usYear: String(new Date().getFullYear()), usBasis: "승인", usPart: "전체", lvKind: "전체", lvSel: {}, lvMonth: "", lvShown: [], calKind: "전체", pf: { type: "상점", score: "", date: "", text: "" }, ptFilter: "전체", ptEdit: null, ptView: "me", ptMember: null, ptPart: "전체", calCrew: null, mView: "in", noticeOpen: null, userPart: "전체", mTarget: "ALL", mPart: "전체", mSel: {}, mT: "", mC: "", msgOpen: null, pT: "", pC: "", praiseEdit: null, calMonth: new Date().getFullYear() + "-" + String(new Date().getMonth() + 1).padStart(2, "0"), calSel: null, calPart: "전체", currentUser: null, authMode: "login", tab: "list", filterCat: "전체", selectedPostId: null, editingPostId: null };
 
 // ---------- 로그인/DB 통신 ----------
 function idToEmail(id) { return String(id).trim().toLowerCase() + "@team-desk.local"; }
@@ -192,7 +190,7 @@ function refreshMe() {
   db("GET", "users/" + tok.uid).then(function (me) {
     var c = state.currentUser;
     if (!me || !c) return;
-    if (me.role !== c.role || me.part !== c.part || me.title !== c.title || me.canNotice !== c.canNotice || me.team !== c.team) {
+    if (me.role !== c.role || me.part !== c.part || me.title !== c.title || me.canNotice !== c.canNotice || me.usageView !== c.usageView || me.team !== c.team) {
       state.currentUser = Object.assign({ uid: tok.uid }, me); startStreams(); renderApp();
     }
   }).catch(function () {});
@@ -421,11 +419,11 @@ window.deleteUserAccount = function (id) {
 function readForm() {
   function g(i) { var e = document.getElementById(i); return e ? e.value.trim() : ""; }
   var label = g("fCat"), cat = label, t = g("fTitle"), c = g("fContent"), li = null;
-  if (label === "연차 신청" || label === "공가 신청") {
+  if (label === "근태 신청") {
     var ds = [];
     document.querySelectorAll(".lvd").forEach(function (e) { if (e.value && ds.indexOf(e.value) < 0) ds.push(e.value); });
     if (!ds.length) { alert("날짜를 1개 이상 선택해 주세요."); return null; }
-    ds.sort(); li = { type: g("fLvType"), dates: ds }; t = label + " (" + ds.length + "일)"; cat = "연차 신청";
+    ds.sort(); li = { type: g("fLvType"), dates: ds }; t = li.type + " 신청 (" + ds.length + "일)"; cat = "연차 신청";
   } else {
     if (!t) { alert("제목을 입력해 주세요."); return null; }
     if (!c) { alert("상세 내용을 입력해 주세요."); return null; }
@@ -503,13 +501,12 @@ function authHtml() {
     + (su ? "이미 계정이 있나요? 로그인으로 돌아가기" : "간편 가입하기 (이름 · 사번 · 비밀번호)") + "</button></div></div>";
 }
 
-function lvTypeOpts(cat, cur) { var l = typesFor(cat); if (cur && l.indexOf(cur) < 0) l = l.concat([cur]); return opts(l, cur || l[0]); }
+function lvTypeOpts(cur) { var l = LEAVE_TYPES.slice(); if (cur && l.indexOf(cur) < 0) l.push(cur); return opts(l, cur || l[0]); }
 window.toggleCat = function (v) {
-  var l = v === "연차 신청" || v === "공가 신청";
+  var l = v === "근태 신청";
   document.getElementById("leaveBox").classList.toggle("hidden", !l);
   document.getElementById("titleBox").classList.toggle("hidden", l);
   document.getElementById("contentLbl").textContent = l ? "사유 (선택)" : "상세 내용";
-  if (l) { var sel = document.getElementById("fLvType"); if (sel) sel.innerHTML = lvTypeOpts(v, ""); }
 };
 window.addLvDate = function () {
   var d = document.createElement("div");
@@ -519,13 +516,13 @@ window.addLvDate = function () {
 };
 function formHtml(p) {
   p = p || { category: CATS[0] };
-  var lv = p.leaveInfo || {}, ds = lvDates(p.leaveInfo), isL = p.category === "연차 신청", curType = lv.type === "연차 (종일)" ? "연차" : lv.type;
+  var lv = p.leaveInfo || {}, ds = lvDates(p.leaveInfo), isL = p.category === "연차 신청", curType = lv.type === "연차 (종일)" ? "연차" : lv.type === "휴가" ? "창립휴가" : lv.type;
   var amber = "w-full text-xs border border-amber-200 rounded-lg p-2 bg-white", al = "block text-[11px] font-bold text-amber-800 mb-1";
   if (!ds.length) ds = [""];
   return `<div class="space-y-3.5">
     <div><label class="${LBL}">구분</label><select id="fCat" onchange="toggleCat(this.value)" class="${INP} font-semibold">${opts(CAT_OPTS.indexOf(postCat(p)) < 0 ? CAT_OPTS.concat([postCat(p)]) : CAT_OPTS, postCat(p))}</select></div>
     <div id="leaveBox" class="${isL ? "" : "hidden"} bg-amber-50 p-3 rounded-xl border border-amber-200 space-y-2.5">
-      <div><label class="${al}">연차 종류</label><select id="fLvType" class="${amber}">${lvTypeOpts(postCat(p), curType)}</select></div>
+      <div><label class="${al}">신청 종류</label><select id="fLvType" class="${amber}">${lvTypeOpts(curType)}</select></div>
       <div><label class="${al}">희망 날짜 (필요한 만큼 추가)</label>
       <div id="lvDates" class="space-y-1.5">${ds.map(function (d) { return `<div class="flex items-center gap-2"><input type="date" value="${esc(d)}" class="lvd ${amber}" /><button type="button" onclick="this.parentNode.remove()" class="shrink-0 text-xs font-bold px-2.5 py-2 rounded-lg bg-red-50 text-red-600">삭제</button></div>`; }).join("")}</div>
       <button type="button" onclick="addLvDate()" class="mt-1.5 text-xs font-bold px-3 py-1.5 rounded-lg bg-amber-100 text-amber-900">+ 날짜 추가</button></div>
@@ -645,9 +642,10 @@ window.lvBulk = function (kind) {
   savePosts(POSTS.map(function (p) { return ids[p.id] ? Object.assign({}, p, { status: status }, msg ? { officialReply: msg } : {}) : p; }));
   state.lvSel = {}; renderApp();
 };
-function lvAdminBox(u, kindList, list) {
+window.lvKindSet = function (k) { state.lvKind = k; state.lvSel = {}; renderApp(); };
+function lvAdminBox(u, kindList, list, base) {
   state.lvShown = list.map(function (p) { return p.id; });
-  if (!(isLvStaff(u) && (state.filterCat === "연차 신청" || state.filterCat === "공가 신청"))) return "";
+  if (!(isLvStaff(u) && state.filterCat === "근태 신청")) return "";
   var months = {};
   kindList.forEach(function (p) {
     var seen = {};
@@ -666,27 +664,32 @@ function lvAdminBox(u, kindList, list) {
   var byPart = {};
   if (u.role !== "leader") list.forEach(function (p) { byPart[p.authorPart] = (byPart[p.authorPart] || 0) + 1; });
   var partLine = Object.keys(byPart).length ? `<p class="text-[11px] text-slate-500">파트별: ${Object.keys(byPart).sort().map(function (k) { return esc(k) + " " + byPart[k] + "건"; }).join(" · ")}</p>` : "";
+  var kindRow = '<div class="flex gap-1.5">' + ["전체", "연차", "공가"].map(function (k) {
+    var c = k === "전체" ? base.length : base.filter(function (p) { return leaveGroup(p.leaveInfo && p.leaveInfo.type) === k; }).length;
+    return '<button type="button" onclick="lvKindSet(\'' + k + '\')" class="px-3 py-1.5 rounded-full text-xs font-bold ' + (state.lvKind === k ? "bg-blue-900 text-white" : "bg-white text-slate-600 border border-slate-200") + '">' + k + " " + c + "</button>";
+  }).join("") + "</div>";
   var btn = function (k, label, cls) { return `<button type="button" onclick="lvBulk('${k}')" class="py-2 rounded-xl text-xs font-bold ${cls}${dis}">${label}</button>`; };
-  return `<div class="${CARD} space-y-2"><h3 class="text-xs font-bold">월별 신청 현황 (${esc(state.filterCat)})</h3>${head}${rows}
+  return `<div class="${CARD} space-y-2"><h3 class="text-xs font-bold">월별 신청 현황 (근태 신청${state.lvKind === "전체" ? "" : " · " + state.lvKind})</h3>${kindRow}${head}${rows}
     <p class="text-[10px] text-slate-400">월을 누르면 그 달 신청만 표시됩니다(다시 누르면 전체). 여러 달에 걸친 신청은 각 달에 포함됩니다.${state.lvMonth ? " 현재: " + esc(state.lvMonth) : ""}</p>${partLine}</div>
     <div class="${CARD} space-y-2"><div class="flex justify-between items-center"><span class="text-xs font-bold">선택 ${n}건 / 표시 ${list.length}건</span><span class="flex gap-1.5"><button type="button" onclick="lvSelAll()" class="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-slate-200">전체 선택</button><button type="button" onclick="lvSelNone()" class="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-slate-100">해제</button></span></div>
     <div class="grid grid-cols-4 gap-1.5">${btn("review", "검토중", "bg-amber-100 text-amber-800")}${btn("approve", "승인", "bg-emerald-600 text-white")}${btn("adjust", "조정 요청", "bg-rose-600 text-white")}${btn("delete", "삭제", "bg-red-100 text-red-700")}</div></div>`;
 }
 
 function listHtml(u, posts, isMgr) {
-  var cats = ["전체", "애로사항", "업무 개선 건의", "연차 신청", "공가 신청", "칭찬"];
-  var selMode = isLvStaff(u) && (state.filterCat === "연차 신청" || state.filterCat === "공가 신청");
+  var cats = ["전체", "애로사항", "업무 개선 건의", "근태 신청", "칭찬"];
+  var selMode = isLvStaff(u) && state.filterCat === "근태 신청";
   var adj = posts.some(function (p) { return p.category === "연차 신청" && p.status === "조정요청" && String(p.authorId) === String(u.id); });
-  var kindList = state.filterCat === "전체" ? posts : posts.filter(function (p) { return postCat(p) === state.filterCat; });
+  var base = state.filterCat === "전체" ? posts : posts.filter(function (p) { return postCat(p) === state.filterCat; });
+  var kindList = (selMode && state.lvKind !== "전체") ? base.filter(function (p) { return leaveGroup(p.leaveInfo && p.leaveInfo.type) === state.lvKind; }) : base;
   var list = (selMode && state.lvMonth) ? kindList.filter(function (p) { return lvInMonth(p, state.lvMonth); }) : kindList;
-  return `<main class="p-4 space-y-3 flex-1">${noticeHtml(u)}${adj ? '<div class="bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold p-3 rounded-xl">연차 일정 조정 요청이 있습니다. 해당 글을 열어 [수정]에서 희망일을 조정해 주세요.</div>' : ""}<div class="flex gap-1.5 overflow-x-auto pb-1">
+  return `<main class="p-4 space-y-3 flex-1">${noticeHtml(u)}${adj ? '<div class="bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold p-3 rounded-xl">근태 신청 일정 조정 요청이 있습니다. 해당 글을 열어 [수정]에서 희망일을 조정해 주세요.</div>' : ""}<div class="flex gap-1.5 overflow-x-auto pb-1">
     ${cats.map(function (c) { return `<button type="button" onclick="setFilterCat('${c}')" class="px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap ${state.filterCat === c ? (c === "칭찬" ? "bg-pink-600 text-white" : "bg-blue-900 text-white") : "bg-white text-slate-600 border border-slate-200"}">${c}</button>`; }).join("")}</div>
-    ${state.filterCat === "칭찬" ? praiseBody(u) : `${lvAdminBox(u, kindList, list)}<div class="text-[11px] text-slate-500 px-1 flex justify-between"><span>열람 가능 문서: <strong>${list.length}건</strong></span><span>${u.role === "user" ? "본인 작성글만 표시됨" : u.role === "manager" ? "본인 글 + 배정받은 글" : "권한 범위 내 작성자 표시됨"}</span></div>
+    ${state.filterCat === "칭찬" ? praiseBody(u) : `${lvAdminBox(u, kindList, list, base)}<div class="text-[11px] text-slate-500 px-1 flex justify-between"><span>열람 가능 문서: <strong>${list.length}건</strong></span><span>${u.role === "user" ? "본인 작성글만 표시됨" : u.role === "manager" ? "본인 글 + 배정받은 글" : "권한 범위 내 작성자 표시됨"}</span></div>
     <div class="space-y-2.5">${list.map(function (p) {
       return `<div onclick="openPost('${p.id}')" class="${CARD} cursor-pointer space-y-2">
         <div class="flex justify-between items-center"><span class="flex items-center gap-2">${selMode ? `<input type="checkbox" ${state.lvSel[p.id] ? "checked" : ""} onclick="event.stopPropagation()" onchange="toggleLvSel('${p.id}',this.checked)" class="w-5 h-5" />` : ""}<span class="text-[11px] font-bold text-blue-800 bg-blue-50 px-2 py-0.5 rounded-md">${esc(postCat(p))}</span></span><span class="text-[11px] font-bold px-2 py-0.5 rounded-full ${badge(p.status)}">${esc(p.status)}</span></div>
         <h3 class="text-sm font-bold line-clamp-1">${esc(p.title)}</h3>
-        ${p.leaveInfo ? `<p class="text-xs text-amber-800 font-medium">${postCat(p) === "공가 신청" ? "공가" : "연차"}: ${esc(p.leaveInfo.type)} (${esc(lvLabel(p.leaveInfo) || "날짜미정")})</p>` : ""}
+        ${p.leaveInfo ? `<p class="text-xs text-amber-800 font-medium">${esc(p.leaveInfo.type)}${leaveGroup(p.leaveInfo.type) === "공가" ? " [공가]" : ""} (${esc(lvLabel(p.leaveInfo) || "날짜미정")})</p>` : ""}
         <div class="flex justify-between items-center text-[11px] text-slate-400 pt-1 border-t border-slate-100"><span>${isMgr || (u.role === "manager" && String(p.authorId) !== String(u.id)) ? `작성자: <strong class="text-slate-600">${esc(p.authorName)}(${esc(p.authorPart)})</strong>` : "비공개 접수"}</span><span>${esc(p.dateStr)}</span></div></div>`;
     }).join("") || '<div class="text-center py-12 bg-white rounded-2xl border border-slate-200 text-xs text-slate-400">등록된 내역이 없습니다.</div>'}</div>`}</main>`;
 }
@@ -726,7 +729,7 @@ window.calKindSet = function (v) { state.calKind = v; state.calSel = null; rende
 window.calCrewSet = function (v) { state.calCrew = v; renderApp(); };
 window.calPartSet = function (v) { state.calPart = v; state.calSel = null; renderApp(); };
 function leavePosts() {
-  return visiblePosts().filter(function (p) { return p.category === "연차 신청" && (state.calPart === "전체" || p.authorPart === state.calPart) && (state.calKind === "전체" || postCat(p) === state.calKind); });
+  return visiblePosts().filter(function (p) { return p.category === "연차 신청" && (state.calPart === "전체" || p.authorPart === state.calPart) && (state.calKind === "전체" || leaveGroup(p.leaveInfo && p.leaveInfo.type) === state.calKind); });
 }
 window.requestAdjust = function (date) {
   var t = leavePosts().filter(function (p) { return p.status !== "처리완료" && (!date || lvDates(p.leaveInfo).indexOf(date) >= 0); });
@@ -768,12 +771,12 @@ function calHtml(u) {
     cells += `<button type="button" onclick="calPick('${key}')" class="min-h-[58px] rounded-lg border text-left p-1 ${act ? "border-blue-900 bg-blue-50" : "border-slate-200 bg-white"}"><div class="flex justify-between items-start"><span class="text-[11px] font-bold">${d}</span><span class="text-[13px] font-extrabold ${SHIFT_CLR[sh] || ""}">${sh}</span></div>${es.slice(0, 2).map(function (e) { return `<div class="text-[9px] leading-tight truncate text-blue-900 font-bold">${esc(e.name)}</div>`; }).join("")}${es.length > 2 ? `<div class="text-[9px] text-slate-400">+${es.length - 2}</div>` : ""}</button>`;
   }
   var sel = state.calSel ? (map[state.calSel] || []) : null;
-  var detail = sel ? `<div class="${CARD} space-y-2"><h3 class="text-xs font-bold">${md(state.calSel)}${crew ? " (" + crew + " " + shiftOf(crew, state.calSel) + ")" : ""} 연차 신청자 (${sel.length}명)</h3>${sel.map(function (e) { return `<div ${e.link ? `onclick="openPost('${e.id}')"` : ""} class="flex justify-between items-center text-xs bg-slate-50 rounded-lg p-2 ${e.link ? "cursor-pointer" : ""}"><span><strong>${esc(e.name)}</strong> (${esc(e.part)}) · ${esc(e.type)}</span><span class="font-bold px-2 py-0.5 rounded-full ${badge(e.status)}">${esc(e.status)}</span></div>`; }).join("") || '<p class="text-xs text-slate-400">신청자가 없습니다.</p>'}${staff && sel.some(function (e) { return e.status !== "처리완료"; }) ? `<button type="button" onclick="requestAdjust('${state.calSel}')" class="w-full py-2 rounded-xl bg-rose-600 text-white text-xs font-bold">이 날짜 신청자 ${sel.filter(function (e) { return e.status !== "처리완료"; }).length}명에게만 조정 요청</button>` : ""}</div>` : "";
+  var detail = sel ? `<div class="${CARD} space-y-2"><h3 class="text-xs font-bold">${md(state.calSel)}${crew ? " (" + crew + " " + shiftOf(crew, state.calSel) + ")" : ""} 신청자 (${sel.length}명)</h3>${sel.map(function (e) { return `<div ${e.link ? `onclick="openPost('${e.id}')"` : ""} class="flex justify-between items-center text-xs bg-slate-50 rounded-lg p-2 ${e.link ? "cursor-pointer" : ""}"><span><strong>${esc(e.name)}</strong> (${esc(e.part)}) · ${esc(e.type)}</span><span class="font-bold px-2 py-0.5 rounded-full ${badge(e.status)}">${esc(e.status)}</span></div>`; }).join("") || '<p class="text-xs text-slate-400">신청자가 없습니다.</p>'}${staff && sel.some(function (e) { return e.status !== "처리완료"; }) ? `<button type="button" onclick="requestAdjust('${state.calSel}')" class="w-full py-2 rounded-xl bg-rose-600 text-white text-xs font-bold">이 날짜 신청자 ${sel.filter(function (e) { return e.status !== "처리완료"; }).length}명에게만 조정 요청</button>` : ""}</div>` : "";
   return `<main class="p-4 space-y-3 flex-1"><div class="${CARD} space-y-2">
-    <div class="flex justify-between items-center"><button type="button" onclick="calMove(-1)" class="px-3 py-1 rounded-lg bg-slate-100 font-bold">◀</button><h2 class="text-sm font-bold">${y}년 ${m}월 근무 · 연차 달력</h2><button type="button" onclick="calMove(1)" class="px-3 py-1 rounded-lg bg-slate-100 font-bold">▶</button></div>
+    <div class="flex justify-between items-center"><button type="button" onclick="calMove(-1)" class="px-3 py-1 rounded-lg bg-slate-100 font-bold">◀</button><h2 class="text-sm font-bold">${y}년 ${m}월 근무 · 근태 달력</h2><button type="button" onclick="calMove(1)" class="px-3 py-1 rounded-lg bg-slate-100 font-bold">▶</button></div>
     <div class="grid grid-cols-2 gap-2">
     <select onchange="calCrewSet(this.value)" class="${INP} text-xs">${["", ...TEAMS].map(function (c) { return `<option value="${c}" ${crew === c ? "selected" : ""}>${c ? c + " 근무 표시" : "근무 표시 안 함"}</option>`; }).join("")}</select>
-    <select onchange="calKindSet(this.value)" class="${INP} text-xs">${opts(["전체", "연차 신청", "공가 신청"], state.calKind)}</select></div>
+    <select onchange="calKindSet(this.value)" class="${INP} text-xs">${opts(["전체", "연차", "공가"], state.calKind)}</select></div>
     ${staff && u.role !== "leader" ? `<select onchange="calPartSet(this.value)" class="${INP} text-xs">${opts(parts, state.calPart)}</select>` : ""}
     ${staff ? `<div class="grid grid-cols-2 gap-2"><button type="button" onclick="copyLeaveSummary()" class="py-2 rounded-xl bg-slate-800 text-white text-xs font-bold">취합 내용 복사</button><button type="button" onclick="requestAdjust()" class="py-2 rounded-xl bg-rose-600 text-white text-xs font-bold">조정 요청 전파</button></div>` : ""}
     <p class="text-[10px] text-slate-400">${crew ? `<strong>주</strong>=주간 · <strong class="text-indigo-700">야</strong>=야간 · <strong class="text-red-600">비</strong>=비번 (${crew}). ` : ""}${staff ? "" : "같은 파트 직원의 연차 신청이 표시됩니다. "}날짜를 누르면 신청자 목록이 나옵니다.</p></div>
@@ -1028,6 +1031,72 @@ function pointsHtml(u) {
   return `<main class="p-4 space-y-3 flex-1">${tabs}${team ? pointsTeamHtml(u) : pointsMeHtml(u)}</main>`;
 }
 
+const USAGE_TYPES = ["연차", "보건", "창립휴가", "자녀돌봄"];
+function usageType(t) { if (t === "연차 (종일)") return "연차"; if (t === "휴가") return "창립휴가"; return USAGE_TYPES.indexOf(t) >= 0 ? t : ""; }
+function canUsage(u) { return isLvStaff(u) || (u.role === "manager" && u.usageView === true); }
+function usageEntries(u) {
+  if (isLvStaff(u)) return visiblePosts().filter(function (p) { return p.category === "연차 신청"; }).map(function (p) { return { uid: p.authorUid, name: p.authorName, part: p.authorPart, type: p.leaveInfo && p.leaveInfo.type, dates: lvDates(p.leaveInfo), status: p.status }; });
+  return LEAVES.map(function (e) { return { uid: e.authorUid, name: e.authorName, part: e.authorPart, type: e.type, dates: lvDates({ dates: e.dates }), status: e.status }; });
+}
+function usageCalc(u) {
+  var yr = state.usYear, onlyOk = state.usBasis === "승인", teamBy = {}, per = {};
+  USERS.forEach(function (x) { teamBy[x.uid] = TEAMS.indexOf(x.team) >= 0 ? x.team : ""; });
+  usageEntries(u).forEach(function (e) {
+    var ut = usageType(e.type);
+    if (!ut || (onlyOk && e.status !== "처리완료")) return;
+    var rec = per[e.uid] = per[e.uid] || {}, c = rec[ut] = rec[ut] || { "주": 0, "야": 0, "비": 0, "미정": 0, n: 0 };
+    e.dates.forEach(function (d) {
+      if (d.slice(0, 4) !== yr) return;
+      var sh = teamBy[e.uid] ? shiftOf(teamBy[e.uid], d) : "미정";
+      c[sh] = (c[sh] || 0) + 1; c.n++;
+    });
+  });
+  return per;
+}
+window.usSet = function (k, v) { state[k] = v; renderApp(); };
+window.setUsageView = function (uid, on) {
+  var m = USERS.find(function (x) { return x.uid === uid; });
+  if (m) m.usageView = on;
+  dbw("PATCH", "users/" + uid, { usageView: on }); renderApp();
+};
+function usageRows(u) {
+  var admin = u.role === "assignee" || u.role === "admin";
+  return USERS.filter(function (x) { return x.name && x.id && (!admin || state.usPart === "전체" || x.part === state.usPart); }).sort(byName);
+}
+function usLine(c) { return c.n + "일 · 주 " + c["주"] + " 야 " + c["야"] + " 비 " + c["비"] + (c["미정"] ? " 미정 " + c["미정"] : ""); }
+window.copyUsage = function () {
+  var u = state.currentUser, per = usageCalc(u), out = "[근태 사용현황 " + state.usYear + "년 · " + (state.usBasis === "승인" ? "승인된 것만" : "신청 전체") + "]";
+  usageRows(u).forEach(function (x) {
+    var r = per[x.uid] || {}, parts = USAGE_TYPES.filter(function (t) { return r[t] && r[t].n; }).map(function (t) { return t + " " + usLine(r[t]); });
+    if (parts.length) out += "\n" + x.name + "(" + x.id + "·" + (x.part || "") + "): " + parts.join(" / ");
+  });
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(out).then(function () { alert("복사되었습니다."); }).catch(function () { prompt("복사해서 사용하세요", out); });
+  else prompt("복사해서 사용하세요", out);
+};
+function usageHtml(u) {
+  var per = usageCalc(u), admin = u.role === "assignee" || u.role === "admin", rows = usageRows(u);
+  var years = {}; years[state.usYear] = 1; usageEntries(u).forEach(function (e) { e.dates.forEach(function (d) { years[d.slice(0, 4)] = 1; }); });
+  var tot = {}; USAGE_TYPES.forEach(function (t) { tot[t] = { "주": 0, "야": 0, "비": 0, "미정": 0, n: 0 }; });
+  rows.forEach(function (x) { var r = per[x.uid]; if (r) USAGE_TYPES.forEach(function (t) { if (r[t]) Object.keys(tot[t]).forEach(function (k) { tot[t][k] += r[t][k] || 0; }); }); });
+  var th = '<div class="grid grid-cols-5 text-center text-[10px] font-bold text-slate-500 pb-1 border-b border-slate-100"><span class="text-left pl-1">종류</span><span>주</span><span>야</span><span>비</span><span>합계</span></div>';
+  var tr = USAGE_TYPES.map(function (t) { var c = tot[t]; return `<div class="grid grid-cols-5 text-center text-xs py-1"><span class="text-left pl-1 font-bold">${t}</span><span>${c["주"]}</span><span>${c["야"]}</span><span>${c["비"]}</span><span class="font-bold">${c.n}</span></div>`; }).join("");
+  var mgrs = USERS.filter(function (x) { return x.role === "manager" && (!admin || state.usPart === "전체" || x.part === state.usPart); }).sort(byName);
+  var desig = isLvStaff(u) ? `<div class="${CARD} space-y-2"><h3 class="text-xs font-bold">매니저 열람 지정</h3><p class="text-[11px] text-slate-500">체크한 매니저만 자기 파트의 사용현황을 볼 수 있습니다.</p>${mgrs.map(function (x) { return `<label class="flex items-center gap-2 text-xs"><input type="checkbox" ${x.usageView ? "checked" : ""} onchange="setUsageView('${x.uid}',this.checked)" class="w-4 h-4" />${esc(x.name)} (${esc(x.id)} · ${esc(x.part || "")})</label>`; }).join("") || '<p class="text-xs text-slate-400">지정할 매니저가 없습니다.</p>'}</div>` : "";
+  return `<main class="p-4 space-y-3 flex-1"><div class="${CARD} space-y-2"><h2 class="text-sm font-bold">근태 사용현황 (연차 · 보건 · 창립휴가 · 자녀돌봄)</h2>
+    <p class="text-xs text-slate-500">직원이 근무 형태(주·야·비번)의 어느 날에 사용했는지 팀 근무 패턴으로 계산합니다. 공가(경조사·병가·교육 등)는 포함하지 않습니다.</p>
+    <div class="grid grid-cols-2 gap-2"><select onchange="usSet('usYear',this.value)" class="${INP} text-xs">${opts(Object.keys(years).sort(), state.usYear)}</select>
+    <select onchange="usSet('usBasis',this.value)" class="${INP} text-xs"><option value="승인" ${state.usBasis === "승인" ? "selected" : ""}>승인된 것만</option><option value="전체" ${state.usBasis === "전체" ? "selected" : ""}>신청 전체</option></select></div>
+    ${admin ? `<select onchange="usSet('usPart',this.value)" class="${INP} text-xs">${opts(["전체"].concat(PARTS), state.usPart)}</select>` : ""}
+    ${th}${tr}<p class="text-[10px] text-slate-400">팀이 지정되지 않은 직원의 사용일은 합계에만 포함되고 "미정"으로 표시됩니다.</p>
+    <button type="button" onclick="copyUsage()" class="w-full py-2 rounded-xl bg-slate-800 text-white text-xs font-bold">현황 복사(엑셀·메모 붙여넣기용)</button></div>
+    ${rows.map(function (x) {
+      var r = per[x.uid] || {}, lines = USAGE_TYPES.filter(function (t) { return r[t] && r[t].n; }), total = lines.reduce(function (a, t) { return a + r[t].n; }, 0);
+      return `<div class="${CARD} space-y-1"><div class="flex justify-between items-center"><span class="text-sm font-bold">${esc(x.name)} <span class="text-[11px] font-normal text-slate-500">${esc(x.id)} · ${esc(x.part || "")}${x.team ? " · " + esc(x.team) : ""}</span></span><span class="text-xs font-bold ${total ? "text-blue-900" : "text-slate-300"}">총 ${total}일</span></div>
+      ${lines.map(function (t) { return `<div class="flex justify-between text-[11px]"><span class="font-bold">${t}</span><span class="text-slate-600">${usLine(r[t])}</span></div>`; }).join("")}</div>`;
+    }).join("") || '<div class="text-center py-10 text-xs text-slate-400">표시할 직원이 없습니다.</div>'}
+    ${desig}</main>`;
+}
+
 function renderApp() {
   var root = document.getElementById("app"), u = state.currentUser;
   if (!u) { root.innerHTML = booting ? '<div class="min-h-screen flex items-center justify-center text-sm text-slate-500">불러오는 중...</div>' : authHtml(); return; }
@@ -1045,12 +1114,14 @@ function renderApp() {
   else if (state.tab === "msg") h += msgHtml(u);
   else if (state.tab === "cal") h += calHtml(u);
   else if (state.tab === "pts") h += pointsHtml(u);
+  else if (state.tab === "usage" && canUsage(u)) h += usageHtml(u);
   else if (state.tab === "users" && isAdmin) h += usersHtml();
   else h += listHtml(u, posts, isMgr);
   var unread = MSGS.filter(function (m) { return !m.readAt; }).length;
   var tabs = [["list", "목록"], ["write", "글쓰기"], ["msg", "쪽지" + (unread ? "(" + unread + ")" : "")]];
   tabs.push(["cal", "달력"]);
   tabs.push(["pts", "상벌점"]);
+  if (canUsage(u)) tabs.push(["usage", "현황"]);
   if (isAdmin) tabs.push(["users", "인원"]);
   h += `<nav class="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white border-t border-slate-200 grid grid-cols-${tabs.length} py-2.5 px-1 z-20">${tabs.map(function (t) { return `<button type="button" onclick="setTab('${t[0]}')" class="text-xs font-bold ${state.tab === t[0] ? "text-blue-900" : "text-slate-400"}">${t[1]}</button>`; }).join("")}</nav></div>`;
   root.innerHTML = h;
