@@ -48,12 +48,7 @@ const ASSIGNEES = ["미지정", "지정관리자 (20262222)", "관리자 (120150
 const CATS = ["애로사항", "업무 개선 건의", "연차 신청", "고충 및 불편사항"];
 const YEON_TYPES = ["연차", "연차 (종일)", "창립기념일휴가", "창립휴가", "휴가"];  // 연차 계열 (나머지는 공가 계열로 분류) — 분류를 바꾸려면 여기를 수정
 // 근태 신청 대분류(ERP 근태명) / 소분류. r: fix=개인사유 자동, req=사유 필수, opt=선택
-const GYEONGJO_SUBS = [
-  ["결혼·출산·입양", ["본인결혼", "본인형제자매결혼", "배우자형제자매결혼", "자녀결혼", "배우자출산", "입양"]],
-  ["상 (배우자·부모·자녀)", ["배우자상", "본인부친상", "본인모친상", "배우자부친상", "배우자모친상", "자녀상", "자녀의배우자상"]],
-  ["상 (조부모·외조부모)", ["본인조부상", "본인조모상", "본인외조부상", "본인외조모상", "배우자조부상", "배우자조모상", "배우자외조부상", "배우자외조모상"]],
-  ["상 (형제자매·친척)", ["본인형제자매상", "배우자형제자매상", "본인형제자매의배우자상", "배우자형제자매의배우자상", "본인부모의형제자매상", "배우자부모의형제자매상"]]
-];
+const GYEONGJO_SUBS = ["본인결혼", "본인형제자매결혼", "배우자형제자매결혼", "자녀결혼", "배우자출산", "입양"];  // 상(喪)은 제외
 const LEAVE_TREE = [
   { n: "연차", r: "fix" },
   { n: "보건휴가", r: "fix" },
@@ -61,7 +56,7 @@ const LEAVE_TREE = [
   { n: "가족돌봄휴가", r: "req" },
   { n: "창립기념일휴가", r: "fix" },
   { n: "공가", subs: ["건강검진", "2차검진 (오전/오후 반공가·4시간)", "자체CBT교육", "보안검색요원 정기교육", "항공경비감독자 정기교육", "관리감독자 정기교육"], r: "opt", note: "검진·교육 등" },
-  { n: "경조", subsG: GYEONGJO_SUBS, r: "opt", note: "출산·결혼·경조 등 (비번/휴무 제외한 일수)" }
+  { n: "경조", subs: GYEONGJO_SUBS, r: "opt", note: "결혼·출산·입양 (비번/휴무 제외한 일수)" }
 ];
 const LEAVE_TYPES = LEAVE_TREE.map(function (x) { return x.n; });
 function treeOf(n) { return LEAVE_TREE.find(function (x) { return x.n === n; }); }
@@ -89,7 +84,7 @@ function isLvStaff(u) { return ["leader", "assignee", "admin"].indexOf(u.role) >
 function lvInMonth(p, ym) { return lvDates(p.leaveInfo).some(function (d) { return d.slice(0, 7) === ym; }); }
 const INP = "w-full text-sm border border-slate-200 rounded-xl p-2.5 bg-white";
 const BTN = "w-full bg-blue-900 text-white font-bold py-3 rounded-xl text-sm shadow-sm";
-const APP_VER = "v40";
+const APP_VER = "v41";
 const CARD = "bg-white p-4 rounded-2xl border border-slate-200 shadow-sm";
 const LBL = "block text-xs font-bold text-slate-700 mb-1";
 function lvDates(lv) {
