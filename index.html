@@ -80,11 +80,12 @@ function subOptsHtml(n, cur) {
 const CAT_OPTS = ["애로사항", "업무 개선 건의", "근태 신청", "고충 및 불편사항"];
 function leaveGroup(t) { if (!t) return "연차"; return (YEON_TYPES.indexOf(t) >= 0 || t === "연차 (종일)" || t === "휴가") ? "연차" : "공가"; }
 function postCat(p) { return p.category === "연차 신청" ? "근태 신청" : p.category; }
+function canProxy(u) { return ["leader", "assignee", "admin"].indexOf(u.role) >= 0 || (u.role === "manager" && u.proxyApply === true); }
 function isLvStaff(u) { return ["leader", "assignee", "admin"].indexOf(u.role) >= 0; }
 function lvInMonth(p, ym) { return lvDates(p.leaveInfo).some(function (d) { return d.slice(0, 7) === ym; }); }
 const INP = "w-full text-sm border border-slate-200 rounded-xl p-2.5 bg-white";
 const BTN = "w-full bg-blue-900 text-white font-bold py-3 rounded-xl text-sm shadow-sm";
-const APP_VER = "v41";
+const APP_VER = "v43";
 const CARD = "bg-white p-4 rounded-2xl border border-slate-200 shadow-sm";
 const LBL = "block text-xs font-bold text-slate-700 mb-1";
 function lvDates(lv) {
@@ -100,7 +101,7 @@ function md(d) { var x = String(d).split("-"); return x.length === 3 ? Number(x[
 var USERS = [], POSTS = [], NOTICES = [], PRAISES = [], MSGS = [], SENT = [], streams = [];
 var tok = JSON.parse(localStorage.getItem("td_tok") || "null");
 var booting = !!tok;
-const state = { netErr: "", noticeForm: null, staffEditId: null, usYear: String(new Date().getFullYear()), usBasis: "승인", usPart: "전체", lvKind: "전체", lvSel: {}, lvMonth: "", lvShown: [], calKind: "전체", pf: { type: "상점", score: "", date: "", text: "" }, ptFilter: "전체", ptEdit: null, ptView: "me", ptMember: null, ptPart: "전체", calCrew: null, mView: "in", noticeOpen: null, userPart: "전체", mTarget: "ALL", mPart: "전체", mSel: {}, mT: "", mC: "", msgOpen: null, pT: "", pC: "", praiseEdit: null, calMonth: new Date().getFullYear() + "-" + String(new Date().getMonth() + 1).padStart(2, "0"), calSel: null, calPart: "전체", currentUser: null, authMode: "login", tab: "list", filterCat: "전체", selectedPostId: null, editingPostId: null };
+const state = { netErr: "", noticeForm: null, proxyUid: "", alarmOpen: false, staffEditId: null, usYear: String(new Date().getFullYear()), usBasis: "승인", usPart: "전체", lvKind: "전체", lvSel: {}, lvMonth: "", lvShown: [], calKind: "전체", pf: { type: "상점", score: "", date: "", text: "" }, ptFilter: "전체", ptEdit: null, ptView: "me", ptMember: null, ptPart: "전체", calCrew: null, mView: "in", noticeOpen: null, userPart: "전체", mTarget: "ALL", mPart: "전체", mSel: {}, mT: "", mC: "", msgOpen: null, pT: "", pC: "", praiseEdit: null, calMonth: new Date().getFullYear() + "-" + String(new Date().getMonth() + 1).padStart(2, "0"), calSel: null, calPart: "전체", currentUser: null, authMode: "login", tab: "list", filterCat: "전체", selectedPostId: null, editingPostId: null };
 
 // ---------- 로그인/DB 통신 ----------
 function idToEmail(id) { return String(id).trim().toLowerCase() + "@team-desk.local"; }
@@ -152,6 +153,7 @@ function setPath(root, parts, value) {
   if (value === null || value === undefined) delete o[last]; else o[last] = value;
 }
 function safeRender() {
+  alarmScan();
   var a = document.activeElement;
   if (!state.currentUser || state.tab === "write" || state.editingPostId) return;
   if (a && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return;
@@ -189,9 +191,11 @@ function mergePosts(stores) {
     return p;
   }).sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
   POSTS.forEach(function (p) { if (p.category === "연차 신청" && tok && p.authorUid === tok.uid && !healed[p.id]) { healed[p.id] = 1; db("PUT", lvPath(p.authorPart, p.id), lvSummary(p)).catch(function () {}); } });
+  for (var qi = 0, q0 = 0; qi < alQ; qi++) { if (stores[qi]) q0++; if (qi === alQ - 1 && q0 === alQ) alReady.posts = true; }
   safeRender();
 }
 function setNotices(s) {
+  alReady.notice = true;
   NOTICES = Object.keys(s || {}).map(function (k) { return s[k]; }).filter(function (n) { return n && n.title; })
     .sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
   safeRender();
@@ -202,6 +206,7 @@ function setPraises(s) {
   safeRender();
 }
 function setMsgs(s) {
+  alReady.msgs = true;
   MSGS = Object.keys(s || {}).map(function (k) { return s[k]; }).filter(function (n) { return n && n.title && !n.delTo; })
     .sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
   safeRender();
@@ -219,7 +224,7 @@ function refreshMe() {
   db("GET", "users/" + tok.uid).then(function (me) {
     var c = state.currentUser;
     if (!me || !c) return;
-    if (me.role !== c.role || me.part !== c.part || me.title !== c.title || me.canNotice !== c.canNotice || me.usageView !== c.usageView || me.team !== c.team) {
+    if (me.role !== c.role || me.part !== c.part || me.title !== c.title || me.canNotice !== c.canNotice || me.proxyApply !== c.proxyApply || me.usageView !== c.usageView || me.team !== c.team) {
       state.currentUser = Object.assign({ uid: tok.uid }, me); startStreams(); renderApp();
     }
   }).catch(function () {});
@@ -246,6 +251,7 @@ function startStreams() {
   if (wantLv) loadLeaves();
   loadShift();
   loadPoints();
+  alQ = queries.length;
   var stores = [];
   function load(query, i) {
     return db("GET", "posts", undefined, query).then(function (s) { stores[i] = s || {}; state.netErr = ""; mergePosts(stores); })
@@ -274,6 +280,7 @@ async function startSession() {
   booting = false;
   if (!me) { clearTok(); state.authMode = "signup"; alert("가입이 끝나지 않은 계정입니다. 같은 사번·비밀번호로 [가입 완료]를 다시 진행해 주세요. (가입 코드가 필요합니다)"); renderApp(); return; }
   state.currentUser = Object.assign({ uid: tok.uid }, me);
+  alLoad();
   state.tab = "list"; state.selectedPostId = null; state.editingPostId = null;
   USERS = [state.currentUser]; POSTS = [];
   startStreams();
@@ -296,7 +303,7 @@ function savePosts(list) {
     ids[p.id] = true;
     var o = old[p.id];
     if (!o) {
-      var n = Object.assign({}, p, { authorUid: tok.uid });
+      var n = Object.assign({}, p, { authorUid: p.proxyBy ? p.authorUid : tok.uid });
       if (!n.officialReply) delete n.officialReply;
       delete n.comments;
       dbw("PUT", "posts/" + p.id, n);
@@ -386,7 +393,7 @@ window.doSignup = async function () {
   setTimeout(function () { var el = document.getElementById("loginId"); if (el) el.value = id; }, 30);
 };
 window.doLogout = function () {
-  stopStreams(); clearTok(); USERS = []; POSTS = []; NOTICES = []; PRAISES = []; MSGS = []; SENT = []; LEAVES = []; POINTS = []; PTALL = []; state.ptView = "me"; state.ptMember = null; state.pf = { type: "상점", score: "", date: "", text: "" }; state.ptEdit = null; healed = {}; state.pT = ""; state.pC = ""; state.praiseEdit = null;
+  stopStreams(); clearTok(); USERS = []; POSTS = []; NOTICES = []; PRAISES = []; MSGS = []; SENT = []; LEAVES = []; POINTS = []; PTALL = []; state.ptView = "me"; state.ptMember = null; state.pf = { type: "상점", score: "", date: "", text: "" }; state.ptEdit = null; healed = {}; AL = null; alUnread = 0; state.alarmOpen = false; state.pT = ""; state.pC = ""; state.praiseEdit = null;
   state.currentUser = null; state.selectedPostId = null; state.editingPostId = null; state.tab = "list"; state.netErr = "";
   renderApp();
 };
@@ -467,13 +474,23 @@ function readForm() {
 window.doCreatePost = function () {
   var u = state.currentUser, f = readForm();
   if (!u || !f) return;
+  var tgt = null;
+  if (state.proxyUid && canProxy(u)) {
+    tgt = USERS.find(function (x) { return x.uid === state.proxyUid; });
+    if (!tgt) { alert("작성 대상 직원을 찾을 수 없습니다. 작성 대상을 다시 선택해 주세요."); return; }
+    if (f.category !== "연차 신청") { alert("대리 작성은 근태 신청만 가능합니다. 구분을 근태 신청으로 바꾸거나 작성 대상을 '본인'으로 바꿔 주세요."); return; }
+  }
+  var who = tgt || u;
   var p = Object.assign({
     id: "post_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
-    authorId: String(u.id), authorName: u.name, authorPart: u.part || "현장",
+    authorId: String(who.id), authorName: who.name, authorPart: who.part || "현장",
     status: "접수대기", assignee: "미지정", comments: [], createdAt: Date.now(), dateStr: stamp()
   }, f);
+  if (tgt) { p.authorUid = tgt.uid; p.proxyBy = u.uid; p.proxyName = u.name + " (" + (u.title || ROLE_LABELS[u.role]) + ")"; }
   savePosts([p].concat(POSTS));
-  state.tab = "list"; renderApp();
+  if (tgt && u.role === "manager") POSTS = POSTS.filter(function (x) { return x.id !== p.id; });
+  state.proxyUid = ""; state.tab = "list"; renderApp();
+  if (tgt) alert(tgt.name + " 님의 근태 신청을 대신 접수했습니다.");
 };
 window.startEditPost = function (id) { state.editingPostId = id; renderApp(); };
 window.cancelEditPost = function () { state.editingPostId = null; renderApp(); };
@@ -650,6 +667,7 @@ function detailHtml(u, p, isMgr) {
       <h2 class="text-base font-bold">${esc(p.title)}</h2>
       <p class="text-[11px] text-slate-400">접수일시: ${esc(p.dateStr)} · 담당자: ${esc(p.assignee)}</p>
       ${p.editedBy ? `<div class="bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 text-xs text-amber-900">관리자 수정: ${esc(p.editedBy)}${p.editNote ? " — " + esc(p.editNote) : ""}</div>` : ""}
+      ${p.proxyName ? `<div class="bg-sky-50 border border-sky-200 rounded-xl px-3 py-2 text-xs text-sky-900">대리 작성: ${esc(p.proxyName)}</div>` : ""}
       ${lv ? `<div class="bg-amber-50 border border-amber-200 p-3 rounded-xl text-xs text-amber-900 space-y-1"><p><strong>• 신청 종류:</strong> ${esc(typeLabel(lv))}</p><p><strong>• 희망일 (${lvDates(lv).length}일):</strong> ${esc(lvDates(lv).join(", ") || "미입력")}</p></div>` : ""}
       <div class="text-sm text-slate-700 whitespace-pre-line pt-2 border-t border-slate-100 leading-relaxed">${esc(p.content)}</div></div>`;
   }
@@ -1104,7 +1122,7 @@ function pointsTeamHtml(u) {
       ${ptCards(recs, function (x) { return x.src === "staff"; }) || '<div class="text-center py-10 text-xs text-slate-400">기록이 없습니다.</div>'}`;
   }
   var admin = u.role === "assignee" || u.role === "admin", mo = u.role === "manager", pf = state.ptPart;
-  var members = USERS.filter(function (x) { return x.name && x.id && (!admin || pf === "전체" || x.part === pf); }).sort(function (a, b) { return a.name.localeCompare(b.name); });
+  var members = USERS.filter(function (x) { return x.name && x.id && !isLead(x) && (!admin || pf === "전체" || x.part === pf); }).sort(function (a, b) { return a.name.localeCompare(b.name); });
   return `<div class="${CARD} space-y-2"><h2 class="text-sm font-bold">구성원 ${mo ? "상점" : "상·벌점"} ${admin ? "(전체)" : "(" + esc(u.part) + ")"}</h2>
     <p class="text-xs text-slate-500">직원을 누르면 기록을 보고 직접 입력할 수 있습니다.</p>
     ${admin ? `<select onchange="setPtPart(this.value)" class="${INP} text-xs">${opts(["전체"].concat(PARTS), pf)}</select>` : ""}</div>
@@ -1145,14 +1163,27 @@ function usageCalc(u) {
   return per;
 }
 window.usSet = function (k, v) { state[k] = v; renderApp(); };
+window.setProxyApply = function (uid, on) {
+  var m = USERS.find(function (x) { return x.uid === uid; });
+  if (m) m.proxyApply = on;
+  dbw("PATCH", "users/" + uid, { proxyApply: on }); renderApp();
+};
+function proxyBox(u) {
+  if (!canProxy(u)) return "";
+  var list = USERS.filter(function (x) { return x.name && x.id && x.uid !== u.uid; }).sort(byName);
+  return `<div class="bg-amber-50 border border-amber-200 rounded-xl p-3 mb-4 space-y-1.5"><label class="block text-xs font-bold text-amber-900">작성 대상 (대리 작성)</label>
+    <select id="proxyTarget" onchange="state.proxyUid=this.value" class="${INP} text-xs"><option value="">본인</option>${list.map(function (x) { return `<option value="${esc(x.uid)}" ${state.proxyUid === x.uid ? "selected" : ""}>${esc(x.name)} (${esc(x.id)} · ${esc(x.part || "")})</option>`; }).join("")}</select>
+    <p class="text-[11px] text-amber-800">직원을 고르면 그 직원 명의로 <strong>근태 신청</strong>이 접수되고 "대리 작성: ${esc(u.name)}"이 표시됩니다. 다른 구분은 대리 작성할 수 없습니다.</p></div>`;
+}
 window.setUsageView = function (uid, on) {
   var m = USERS.find(function (x) { return x.uid === uid; });
   if (m) m.usageView = on;
   dbw("PATCH", "users/" + uid, { usageView: on }); renderApp();
 };
+function isLead(x) { return ["leader", "assignee", "admin"].indexOf(x.role) >= 0; }  // 파트장 이상은 상벌점·사용현황 목록에서 제외
 function usageRows(u) {
   var admin = u.role === "assignee" || u.role === "admin";
-  return USERS.filter(function (x) { return x.name && x.id && (!admin || state.usPart === "전체" || x.part === state.usPart); }).sort(byName);
+  return USERS.filter(function (x) { return x.name && x.id && !isLead(x) && (!admin || state.usPart === "전체" || x.part === state.usPart); }).sort(byName);
 }
 function usLine(c) { return c.n + "일 · 주 " + c["주"] + " 야 " + c["야"] + (c["미정"] ? " 미정 " + c["미정"] : ""); }
 window.copyUsage = function () {
@@ -1172,65 +1203,4 @@ function usageHtml(u) {
   var G = "display:grid;grid-template-columns:78px repeat(8,minmax(0,1fr)) 40px;align-items:center";
   var val = function (v) { return v ? `<span class="font-bold text-blue-900">${v}</span>` : '<span class="text-slate-300">-</span>'; };
   var head1 = `<div style="${G}" class="text-center text-[11px] font-bold text-slate-700 pt-1"><span></span>${USAGE_TYPES.map(function (t) { return `<span style="grid-column:span 2" class="border-b border-slate-200 pb-0.5">${t}</span>`; }).join("")}<span></span></div>`;
-  var head2 = `<div style="${G}" class="text-center text-[10px] font-bold pb-1 border-b border-slate-300"><span class="text-left pl-1 text-slate-500">이름</span>${USAGE_TYPES.map(function () { return '<span class="text-slate-700">주</span><span class="text-indigo-700">야</span>'; }).join("")}<span class="text-slate-500">합계</span></div>`;
-  var body = rows.map(function (x) {
-    var r = per[x.uid] || {}, total = 0;
-    var cells = USAGE_TYPES.map(function (t) { var c = r[t] || { "주": 0, "야": 0, n: 0 }; total += c.n; return "<span>" + val(c["주"]) + "</span><span>" + val(c["야"]) + "</span>"; }).join("");
-    return `<div style="${G}" class="text-center text-[11px] py-1.5 border-b border-slate-100"><span class="text-left pl-1 font-bold truncate">${esc(x.name)}</span>${cells}<span class="font-bold">${total || "-"}</span></div>`;
-  }).join("") || '<p class="text-xs text-slate-400 py-3 text-center">표시할 직원이 없습니다.</p>';
-  var sumRow = `<div style="${G}" class="text-center text-[11px] py-1.5 bg-slate-50 font-bold"><span class="text-left pl-1">합계</span>${USAGE_TYPES.map(function (t) { return "<span>" + tot[t]["주"] + "</span><span>" + tot[t]["야"] + "</span>"; }).join("")}<span>${USAGE_TYPES.reduce(function (a, t) { return a + tot[t].n; }, 0)}</span></div>`;
-  var table = `<div class="overflow-x-auto"><div style="min-width:340px">${head1}${head2}${body}${sumRow}</div></div>`;
-  var mgrs = USERS.filter(function (x) { return x.role === "manager" && (!admin || state.usPart === "전체" || x.part === state.usPart); }).sort(byName);
-  var desig = isLvStaff(u) ? `<div class="${CARD} space-y-2"><h3 class="text-xs font-bold">매니저 열람 지정</h3><p class="text-[11px] text-slate-500">체크한 매니저만 자기 파트의 사용현황을 볼 수 있습니다.</p>${mgrs.map(function (x) { return `<label class="flex items-center gap-2 text-xs"><input type="checkbox" ${x.usageView ? "checked" : ""} onchange="setUsageView('${x.uid}',this.checked)" class="w-4 h-4" />${esc(x.name)} (${esc(x.id)} · ${esc(x.part || "")})</label>`; }).join("") || '<p class="text-xs text-slate-400">지정할 매니저가 없습니다.</p>'}</div>` : "";
-  return `<main class="p-4 space-y-3 flex-1"><div class="${CARD} space-y-2"><h2 class="text-sm font-bold">근태 사용현황 (연차 · 보건 · 창립휴가 · 자녀돌봄)</h2>
-    <p class="text-xs text-slate-500">직원별로 주간·야간 근무일 중 언제 사용했는지 팀 근무 패턴으로 계산합니다. 공가(경조사·병가·교육 등)는 포함하지 않습니다.</p>
-    <div class="grid grid-cols-2 gap-2"><select onchange="usSet('usYear',this.value)" class="${INP} text-xs">${opts(Object.keys(years).sort(), state.usYear)}</select>
-    <select onchange="usSet('usBasis',this.value)" class="${INP} text-xs"><option value="승인" ${state.usBasis === "승인" ? "selected" : ""}>승인된 것만</option><option value="전체" ${state.usBasis === "전체" ? "selected" : ""}>신청 전체</option></select></div>
-    ${admin ? `<select onchange="usSet('usPart',this.value)" class="${INP} text-xs">${opts(["전체"].concat(PARTS), state.usPart)}</select>` : ""}
-    ${table}<p class="text-[10px] text-slate-400">팀이 지정되지 않은 직원의 사용일은 주·야 칸에는 나오지 않고 합계에만 반영됩니다(아래 카드에 "미정"으로 표시).${usSkipN ? " 비번일로 계산된 신청 " + usSkipN + "일은 집계에서 제외했습니다." : ""}</p>
-    <button type="button" onclick="copyUsage()" class="w-full py-2 rounded-xl bg-slate-800 text-white text-xs font-bold">현황 복사(엑셀·메모 붙여넣기용)</button></div>
-    ${rows.map(function (x) {
-      var r = per[x.uid] || {}, lines = USAGE_TYPES.filter(function (t) { return r[t] && r[t].n; }), total = lines.reduce(function (a, t) { return a + r[t].n; }, 0);
-      return `<div class="${CARD} space-y-1"><div class="flex justify-between items-center"><span class="text-sm font-bold">${esc(x.name)} <span class="text-[11px] font-normal text-slate-500">${esc(x.id)} · ${esc(x.part || "")}${x.team ? " · " + esc(x.team) : ""}</span></span><span class="text-xs font-bold ${total ? "text-blue-900" : "text-slate-300"}">총 ${total}일</span></div>
-      ${lines.map(function (t) { return `<div class="flex justify-between text-[11px]"><span class="font-bold">${t}</span><span class="text-slate-600">${usLine(r[t])}</span></div>`; }).join("")}</div>`;
-    }).join("") || '<div class="text-center py-10 text-xs text-slate-400">표시할 직원이 없습니다.</div>'}
-    ${desig}</main>`;
-}
-
-function renderApp() {
-  var root = document.getElementById("app"), u = state.currentUser;
-  if (!u) { root.innerHTML = booting ? '<div class="min-h-screen flex items-center justify-center text-sm text-slate-500">불러오는 중...</div>' : authHtml(); return; }
-  var isMgr = ["leader", "assignee", "admin"].indexOf(u.role) >= 0, isAdmin = u.role === "admin";
-  var posts = visiblePosts(), sel = posts.find(function (p) { return p.id === state.selectedPostId; });
-  var h = `<div class="max-w-md mx-auto min-h-screen bg-slate-50 pb-24 flex flex-col">
-    <header class="bg-blue-900 text-white px-5 pt-5 pb-4 sticky top-0 z-20 shadow-sm"><div class="flex justify-between items-center"><div>
-    <span class="text-[11px] bg-blue-800 px-2 py-0.5 rounded-full text-blue-100">${esc(u.part || "소속")} · ${esc(u.title || ROLE_LABELS[u.role])}</span>
-    <h1 class="text-lg font-bold mt-1">${esc(u.name)} (${esc(u.id)}) <span class="text-[10px] font-normal text-blue-200">${APP_VER}</span></h1></div>
-    <button type="button" onclick="doLogout()" class="text-xs bg-blue-800 px-3 py-1.5 rounded-lg">로그아웃</button></div></header>${state.netErr ? '<p class="text-xs text-red-600 bg-red-50 p-2 m-3 rounded-lg">' + esc(state.netErr) + "</p>" : ""}`;
-  if (sel) h += detailHtml(u, sel, isMgr || (u.role === "manager" && sel.assigneeUid === u.uid && String(sel.authorId) !== String(u.id)));
-  else if (state.tab === "write") h += `<main class="p-4 flex-1"><div class="${CARD} p-5"><h2 class="text-base font-bold mb-1">새 글 및 연차 신청</h2>
-    <p class="text-xs text-slate-500 mb-4">작성자 정보(${esc(u.name)} · ${esc(u.id)})는 파트장 및 관리자에게 확인됩니다.</p>${formHtml()}
-    <button type="button" onclick="doCreatePost()" class="${BTN} mt-4">접수 등록하기</button></div></main>`;
-  else if (state.tab === "msg") h += msgHtml(u);
-  else if (state.tab === "cal") h += calHtml(u);
-  else if (state.tab === "pts") h += pointsHtml(u);
-  else if (state.tab === "usage" && canUsage(u)) h += usageHtml(u);
-  else if (state.tab === "users" && isAdmin) h += usersHtml();
-  else h += listHtml(u, posts, isMgr);
-  var unread = MSGS.filter(function (m) { return !m.readAt; }).length;
-  var tabs = [["list", "목록"], ["write", "글쓰기"], ["msg", "쪽지" + (unread ? "(" + unread + ")" : "")]];
-  tabs.push(["cal", "달력"]);
-  tabs.push(["pts", "상벌점"]);
-  if (canUsage(u)) tabs.push(["usage", "현황"]);
-  if (isAdmin) tabs.push(["users", "인원"]);
-  h += `<nav class="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white border-t border-slate-200 grid grid-cols-${tabs.length} py-2.5 px-1 z-20">${tabs.map(function (t) { return `<button type="button" onclick="setTab('${t[0]}')" class="text-xs font-bold ${state.tab === t[0] ? "text-blue-900" : "text-slate-400"}">${t[1]}</button>`; }).join("")}</nav></div>`;
-  root.innerHTML = h;
-}
-
-renderApp();
-if (tok) startSession().catch(function () { booting = false; clearTok(); renderApp(); });
-if ("serviceWorker" in navigator) navigator.serviceWorker.getRegistrations().then(function (rs) { rs.forEach(function (r) { r.unregister(); }); }).catch(function () {});
-if (window.caches) caches.keys().then(function (ks) { ks.forEach(function (k) { caches.delete(k); }); }).catch(function () {});
-</script>
-</body>
-</html>
+  var head2 = `<div style="${G}" class="text-center text-[10px] font-bold pb-1 border-b bor
