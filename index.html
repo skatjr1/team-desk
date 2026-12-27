@@ -1204,3 +1204,144 @@ function usageHtml(u) {
   var val = function (v) { return v ? `<span class="font-bold text-blue-900">${v}</span>` : '<span class="text-slate-300">-</span>'; };
   var head1 = `<div style="${G}" class="text-center text-[11px] font-bold text-slate-700 pt-1"><span></span>${USAGE_TYPES.map(function (t) { return `<span style="grid-column:span 2" class="border-b border-slate-200 pb-0.5">${t}</span>`; }).join("")}<span></span></div>`;
   var head2 = `<div style="${G}" class="text-center text-[10px] font-bold pb-1 border-b bor
+var body = rows.map(function (x) {
+    var r = per[x.uid] || {}, total = 0;
+    var cells = USAGE_TYPES.map(function (t) { var c = r[t] || { "주": 0, "야": 0, n: 0 }; total += c.n; return "<span>" + val(c["주"]) + "</span><span>" + val(c["야"]) + "</span>"; }).join("");
+    return `<div style="${G}" class="text-center text-[11px] py-1.5 border-b border-slate-100"><span class="text-left pl-1 font-bold truncate">${esc(x.name)}</span>${cells}<span class="font-bold">${total || "-"}</span></div>`;
+  }).join("") || '<p class="text-xs text-slate-400 py-3 text-center">표시할 직원이 없습니다.</p>';
+  var sumRow = `<div style="${G}" class="text-center text-[11px] py-1.5 bg-slate-50 font-bold"><span class="text-left pl-1">합계</span>${USAGE_TYPES.map(function (t) { return "<span>" + tot[t]["주"] + "</span><span>" + tot[t]["야"] + "</span>"; }).join("")}<span>${USAGE_TYPES.reduce(function (a, t) { return a + tot[t].n; }, 0)}</span></div>`;
+  var table = `<div class="overflow-x-auto"><div style="min-width:340px">${head1}${head2}${body}${sumRow}</div></div>`;
+  var mgrs = USERS.filter(function (x) { return x.role === "manager" && (!admin || state.usPart === "전체" || x.part === state.usPart); }).sort(byName);
+  var desig = isLvStaff(u) ? `<div class="${CARD} space-y-2"><h3 class="text-xs font-bold">매니저 지정</h3><p class="text-[11px] text-slate-500">체크한 매니저만 자기 파트의 사용현황을 보거나(열람), 직원 대신 근태 신청을 작성(대리 작성)할 수 있습니다.</p>${mgrs.map(function (x) { return `<div class="flex items-center justify-between gap-2 text-xs border-b border-slate-100 pb-1.5"><span class="font-bold">${esc(x.name)} <span class="font-normal text-slate-500">(${esc(x.id)} · ${esc(x.part || "")})</span></span><span class="flex gap-3"><label class="flex items-center gap-1"><input type="checkbox" ${x.usageView ? "checked" : ""} onchange="setUsageView('${x.uid}',this.checked)" class="w-4 h-4" />열람</label><label class="flex items-center gap-1"><input type="checkbox" ${x.proxyApply ? "checked" : ""} onchange="setProxyApply('${x.uid}',this.checked)" class="w-4 h-4" />대리 작성</label></span></div>`; }).join("") || '<p class="text-xs text-slate-400">지정할 매니저가 없습니다.</p>'}</div>` : "";
+  return `<main class="p-4 space-y-3 flex-1"><div class="${CARD} space-y-2"><h2 class="text-sm font-bold">근태 사용현황 (연차 · 보건 · 창립휴가 · 자녀돌봄)</h2>
+    <p class="text-xs text-slate-500">직원별로 주간·야간 근무일 중 언제 사용했는지 팀 근무 패턴으로 계산합니다. 공가(경조사·병가·교육 등)는 포함하지 않습니다.</p>
+    <div class="grid grid-cols-2 gap-2"><select onchange="usSet('usYear',this.value)" class="${INP} text-xs">${opts(Object.keys(years).sort(), state.usYear)}</select>
+    <select onchange="usSet('usBasis',this.value)" class="${INP} text-xs"><option value="승인" ${state.usBasis === "승인" ? "selected" : ""}>승인된 것만</option><option value="전체" ${state.usBasis === "전체" ? "selected" : ""}>신청 전체</option></select></div>
+    ${admin ? `<select onchange="usSet('usPart',this.value)" class="${INP} text-xs">${opts(["전체"].concat(PARTS), state.usPart)}</select>` : ""}
+    ${table}<p class="text-[10px] text-slate-400">팀이 지정되지 않은 직원의 사용일은 주·야 칸에는 나오지 않고 합계에만 반영됩니다(아래 카드에 "미정"으로 표시).${usSkipN ? " 비번일로 계산된 신청 " + usSkipN + "일은 집계에서 제외했습니다." : ""}</p>
+    <button type="button" onclick="copyUsage()" class="w-full py-2 rounded-xl bg-slate-800 text-white text-xs font-bold">현황 복사(엑셀·메모 붙여넣기용)</button></div>
+    ${rows.map(function (x) {
+      var r = per[x.uid] || {}, lines = USAGE_TYPES.filter(function (t) { return r[t] && r[t].n; }), total = lines.reduce(function (a, t) { return a + r[t].n; }, 0);
+      return `<div class="${CARD} space-y-1"><div class="flex justify-between items-center"><span class="text-sm font-bold">${esc(x.name)} <span class="text-[11px] font-normal text-slate-500">${esc(x.id)} · ${esc(x.part || "")}${x.team ? " · " + esc(x.team) : ""}</span></span><span class="text-xs font-bold ${total ? "text-blue-900" : "text-slate-300"}">총 ${total}일</span></div>
+      ${lines.map(function (t) { return `<div class="flex justify-between text-[11px]"><span class="font-bold">${t}</span><span class="text-slate-600">${usLine(r[t])}</span></div>`; }).join("")}</div>`;
+    }).join("") || '<div class="text-center py-10 text-xs text-slate-400">표시할 직원이 없습니다.</div>'}
+    ${desig}</main>`;
+}
+
+var AL = null, alReady = { notice: false, msgs: false, posts: false }, alQ = 0, alUnread = 0;
+function alKey() { return "td_al_" + (state.currentUser ? state.currentUser.uid : ""); }
+function alSave() { if (!AL) return; try { localStorage.setItem(alKey(), JSON.stringify({ on: AL.on, b: AL.b, notice: AL.notice, msgs: AL.msgs, posts: AL.posts, list: AL.list })); } catch (e) {} }
+function alLoad() {
+  var st = {}; try { st = JSON.parse(localStorage.getItem(alKey()) || "{}"); } catch (e) {}
+  AL = { uid: state.currentUser.uid, on: st.on !== false, b: st.b || {}, notice: st.notice || 0, msgs: st.msgs || {}, posts: st.posts || {}, list: st.list || [] };
+  alReady = { notice: false, msgs: false, posts: false }; alUnread = 0;
+}
+function toast(msg) {
+  try {
+    var d = document.createElement("div");
+    d.className = "fixed left-1/2 -translate-x-1/2 top-3 z-50 max-w-sm w-[92%] bg-slate-900 text-white text-xs rounded-xl px-4 py-3 shadow-lg whitespace-pre-line";
+    d.textContent = msg; document.body.appendChild(d); setTimeout(function () { d.remove(); }, 5000);
+  } catch (e) {}
+}
+function alDeliver(list) {
+  var now = Date.now();
+  list.slice().reverse().forEach(function (t) { AL.list.unshift({ t: now, x: t }); });
+  AL.list = AL.list.slice(0, 30);
+  alUnread = state.alarmOpen ? 0 : alUnread + list.length;
+  alSave();
+  toast(list.length > 3 ? "새 알림 " + list.length + "건이 있습니다. 위의 [알림]을 확인하세요." : list.join("\\n"));
+  try { if (navigator.vibrate) navigator.vibrate(150); } catch (e) {}
+  try { if (window.Notification && Notification.permission === "granted") new Notification("근태·소통", { body: list.length > 1 ? "새 알림 " + list.length + "건" : list[0] }); } catch (e) {}
+}
+function alSig(p) { return [p.status, p.officialReply ? p.officialReply.length : 0, (p.comments || []).length, p.editedBy || ""].join("|"); }
+function alarmScan() {
+  var u = state.currentUser;
+  if (!u || !AL || AL.uid !== u.uid) return;
+  var fresh = [], dirty = false;
+  if (alReady.notice) {
+    var maxN = NOTICES.reduce(function (a, n) { return Math.max(a, n.createdAt || 0); }, 0);
+    if (!AL.b.notice) { AL.b.notice = 1; AL.notice = maxN; dirty = true; }
+    else if (maxN > AL.notice) { NOTICES.filter(function (n) { return n.createdAt > AL.notice; }).forEach(function (n) { fresh.push("새 공지: " + n.title); }); AL.notice = maxN; dirty = true; }
+  }
+  if (alReady.msgs) {
+    if (!AL.b.msgs) { AL.b.msgs = 1; MSGS.forEach(function (m) { AL.msgs[m.id] = 1; }); dirty = true; }
+    else MSGS.forEach(function (m) { if (!AL.msgs[m.id]) { AL.msgs[m.id] = 1; dirty = true; if (!m.readAt) fresh.push("새 쪽지: " + m.title); } });
+  }
+  if (alReady.posts) {
+    var staff = isLvStaff(u);
+    if (!AL.b.posts) { AL.b.posts = 1; POSTS.forEach(function (p) { AL.posts[p.id] = alSig(p); }); dirty = true; }
+    else POSTS.forEach(function (p) {
+      var sg = alSig(p), old = AL.posts[p.id], own = p.authorUid === u.uid;
+      if (old === sg) return;
+      AL.posts[p.id] = sg; dirty = true;
+      if (old === undefined) {
+        if (own && p.proxyName) fresh.push(p.proxyName + " 님이 근태 신청을 대신 작성했습니다: " + p.title);
+        else if (!own && staff) fresh.push("새 접수: " + p.title + " (" + p.authorName + ")");
+        else if (!own && p.assigneeUid === u.uid) fresh.push("배정받은 글: " + p.title);
+      } else if (own) {
+        var a = old.split("|"), b = sg.split("|");
+        if (a[0] !== b[0]) fresh.push("내 신청 '" + p.title + "': " + b[0]);
+        if (Number(b[1]) > Number(a[1])) fresh.push("답변이 등록되었습니다: " + p.title);
+        if (Number(b[2]) > Number(a[2])) fresh.push("새 댓글: " + p.title);
+        if (b[3] && a[3] !== b[3]) fresh.push("관리자가 신청을 수정했습니다: " + p.title);
+      }
+    });
+  }
+  if (fresh.length && AL.on) alDeliver(fresh);
+  else if (dirty) alSave();
+}
+window.alarmPanel = function () { state.alarmOpen = !state.alarmOpen; if (state.alarmOpen) alUnread = 0; renderApp(); };
+window.alarmToggle = function () {
+  if (!AL) return;
+  AL.on = !AL.on; alSave();
+  if (AL.on && window.Notification && Notification.permission === "default") { try { Notification.requestPermission(); } catch (e) {} }
+  renderApp();
+};
+window.alarmClear = function () { if (!AL) return; AL.list = []; alUnread = 0; alSave(); renderApp(); };
+function alarmHtml() {
+  if (!state.alarmOpen || !AL) return "";
+  var t = function (ms) { var d = new Date(ms), p = function (n) { return String(n).padStart(2, "0"); }; return (d.getMonth() + 1) + "/" + d.getDate() + " " + p(d.getHours()) + ":" + p(d.getMinutes()); };
+  return `<div class="${CARD} m-3 space-y-2"><div class="flex justify-between items-center"><h3 class="text-sm font-bold">알림</h3>
+    <button type="button" onclick="alarmToggle()" class="text-xs font-bold px-3 py-1.5 rounded-full ${AL.on ? "bg-emerald-600 text-white" : "bg-slate-300 text-slate-700"}">알림 ${AL.on ? "ON" : "OFF"}</button></div>
+    <p class="text-[11px] text-slate-500">앱을 열어 둔 동안 새 공지·쪽지, 내 신청의 처리 결과(승인·답변·댓글·수정), 대리 작성, (파트장 이상) 새 접수를 알려 드립니다. 앱을 닫아 두면 알림이 오지 않고, 다시 열 때 확인됩니다. 새 내용은 최대 1분 안에 감지됩니다.</p>
+    ${AL.list.map(function (a) { return `<div class="flex gap-2 text-xs border-t border-slate-100 pt-1.5"><span class="text-slate-400 shrink-0">${t(a.t)}</span><span class="text-slate-800">${esc(a.x)}</span></div>`; }).join("") || '<p class="text-xs text-slate-400">알림이 없습니다.</p>'}
+    ${AL.list.length ? '<button type="button" onclick="alarmClear()" class="text-[11px] font-bold px-3 py-1 rounded-lg bg-slate-100">알림 지우기</button>' : ""}</div>`;
+}
+
+function renderApp() {
+  var root = document.getElementById("app"), u = state.currentUser;
+  if (!u) { root.innerHTML = booting ? '<div class="min-h-screen flex items-center justify-center text-sm text-slate-500">불러오는 중...</div>' : authHtml(); return; }
+  var isMgr = ["leader", "assignee", "admin"].indexOf(u.role) >= 0, isAdmin = u.role === "admin";
+  var posts = visiblePosts(), sel = posts.find(function (p) { return p.id === state.selectedPostId; });
+  var h = `<div class="max-w-md mx-auto min-h-screen bg-slate-50 pb-24 flex flex-col">
+    <header class="bg-blue-900 text-white px-5 pt-5 pb-4 sticky top-0 z-20 shadow-sm"><div class="flex justify-between items-center"><div>
+    <span class="text-[11px] bg-blue-800 px-2 py-0.5 rounded-full text-blue-100">${esc(u.part || "소속")} · ${esc(u.title || ROLE_LABELS[u.role])}</span>
+    <h1 class="text-lg font-bold mt-1">${esc(u.name)} (${esc(u.id)}) <span class="text-[10px] font-normal text-blue-200">${APP_VER}</span></h1></div>
+    <div class="flex gap-1.5"><button type="button" onclick="alarmPanel()" class="text-xs bg-blue-800 px-3 py-1.5 rounded-lg">알림${AL && !AL.on ? " OFF" : alUnread ? " " + alUnread : ""}</button><button type="button" onclick="doLogout()" class="text-xs bg-blue-800 px-3 py-1.5 rounded-lg">로그아웃</button></div></div></header>${alarmHtml()}${state.netErr ? '<p class="text-xs text-red-600 bg-red-50 p-2 m-3 rounded-lg">' + esc(state.netErr) + "</p>" : ""}`;
+  if (sel) h += detailHtml(u, sel, isMgr || (u.role === "manager" && sel.assigneeUid === u.uid && String(sel.authorId) !== String(u.id)));
+  else if (state.tab === "write") h += `<main class="p-4 flex-1"><div class="${CARD} p-5"><h2 class="text-base font-bold mb-1">새 글 및 연차 신청</h2>
+    <p class="text-xs text-slate-500 mb-4">작성자 정보(${esc(u.name)} · ${esc(u.id)})는 파트장 및 관리자에게 확인됩니다.</p>${proxyBox(u)}${formHtml()}
+    <button type="button" onclick="doCreatePost()" class="${BTN} mt-4">접수 등록하기</button></div></main>`;
+  else if (state.tab === "msg") h += msgHtml(u);
+  else if (state.tab === "cal") h += calHtml(u);
+  else if (state.tab === "pts") h += pointsHtml(u);
+  else if (state.tab === "usage" && canUsage(u)) h += usageHtml(u);
+  else if (state.tab === "users" && isAdmin) h += usersHtml();
+  else h += listHtml(u, posts, isMgr);
+  var unread = MSGS.filter(function (m) { return !m.readAt; }).length;
+  var tabs = [["list", "목록"], ["write", "글쓰기"], ["msg", "쪽지" + (unread ? "(" + unread + ")" : "")]];
+  tabs.push(["cal", "달력"]);
+  tabs.push(["pts", "상벌점"]);
+  if (canUsage(u)) tabs.push(["usage", "현황"]);
+  if (isAdmin) tabs.push(["users", "인원"]);
+  h += `<nav class="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white border-t border-slate-200 grid grid-cols-${tabs.length} py-2.5 px-1 z-20">${tabs.map(function (t) { return `<button type="button" onclick="setTab('${t[0]}')" class="text-xs font-bold ${state.tab === t[0] ? "text-blue-900" : "text-slate-400"}">${t[1]}</button>`; }).join("")}</nav></div>`;
+  root.innerHTML = h;
+}
+
+renderApp();
+if (tok) startSession().catch(function () { booting = false; clearTok(); renderApp(); });
+if ("serviceWorker" in navigator) navigator.serviceWorker.getRegistrations().then(function (rs) { rs.forEach(function (r) { r.unregister(); }); }).catch(function () {});
+if (window.caches) caches.keys().then(function (ks) { ks.forEach(function (k) { caches.delete(k); }); }).catch(function () {});
+</script>
+</body>
+</html>
